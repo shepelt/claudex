@@ -219,7 +219,9 @@ hasn't been checked yet.
 
 ## Approvals in chat (Codex asks, you answer)
 
-Approval policy is a launch parameter: `claudex --approval on-request|never|untrusted` (default `on-request`). It is stored per gateway, and
+Approval policy is a launch parameter: `claudex --approval on-request|never|untrusted|auto` (default `on-request`). `auto` is Codex's own
+auto mode: requests go to its `auto_review` agent, which approves or denies by risk, and claudex shows one line per decision. Verified: a copy out
+of the sandbox was auto-approved as low risk (`codex auto-review approved (risk low) …`), with no human prompt, in about 12 s. It is stored per gateway, and
 `codex-gateway policy <gw> [P]` shows or changes it; `ask --approval P` overrides it for one request. Direct `ask` calls without `--via` default to `never`.
 Verified: `never` meant blocked, with no request ("approval policy prevents me from requesting permission"); `on-request` produced an approval request; an invalid value is rejected. When Codex wants to
 leave its sandbox (for example to copy into Nextcloud), the bridge holds Codex's approval request and logs it. `claudex` shows

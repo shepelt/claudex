@@ -3,7 +3,8 @@
 # Codex thread working in --cwd; CODEX: messages from other Claude sessions are relayed too.
 # usage: claudex [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]
 #   --approval P   Codex approval policy: on-request (default: Codex asks you in chat when it needs to leave its sandbox),
-#                  never (never asks; sandbox blocks), untrusted (asks before any command it doesn't consider safe)
+#                  never (never asks; sandbox blocks), untrusted (asks before any command it doesn't consider safe),
+#                  auto (Codex's auto_review agent approves or denies by risk; you just see one line per decision)
 #   --add-dir DIR  extra folder Codex may write to (repeatable, remembered for this gateway name), e.g. a Nextcloud delivery folder
 #   --no-proxy   answer the human with Claude itself (only relay peer CODEX: messages)
 #   //yes //yes-session //no (answer Codex approval requests)  //new  //cancel  //add-dir P  //remove-dir P  //dirs  //status  //model M [E]  //effort E  //models   typed in the session
@@ -87,6 +88,7 @@ Protocol:
 - An 'codex approval' event: Codex is paused and asks permission. Reply to the human with exactly one line:
   Codex asks [<id>] (<conv>): <what> <reason if any> - //yes, //yes-session or //no
   and stop. Never approve or deny on your own.
+- A 'codex auto-review' event: Codex's own reviewer decided. Reply with that line as is (one line) and stop; no action needed.
 $HUMAN_RULES
 - PEER messages: EVERY cross-session message from another Claude session is a request for Codex (this gateway exists only for that).
   An optional prefix 'CODEX:' or 'CODEX(k=v,...):' (keys: model, effort, cwd) sets options; strip it. Do not ask the human first.

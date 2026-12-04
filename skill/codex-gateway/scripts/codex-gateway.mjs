@@ -14,7 +14,7 @@
 //   media <reqId>          image/video/pdf files that exist and are mentioned in the answer (absolute paths)
 //   result <reqId>         print the full answer of a finished request
 //   dirs <gateway> [add DIR|remove DIR|clear]   extra writable folders for every request sent --via that gateway (persisted)
-//   policy <gateway> [never|on-request|untrusted]   Codex approval policy for that gateway's requests (persisted; default on-request)
+//   policy <gateway> [never|on-request|untrusted|auto]   Codex approval policy for that gateway's requests (persisted; default on-request)
 //   ask --approval P ...    per-request approval policy
 //   approve [--session] [--via GW] [id] / deny [--via GW] [id]   answer a Codex approval request (gateway requests run with approvals on-request)
 //   cancel <conv|reqId>    interrupt the running Codex turn (and drop queued requests) of that conversation
@@ -42,7 +42,7 @@ const DEF_MODEL = process.env.GW_CODEX_MODEL || undefined, DEF_EFFORT = process.
 fs.mkdirSync(HOME, { recursive: true });
 
 const [cmd, ...rest] = process.argv.slice(2);
-const POLICIES = ['never', 'on-request', 'untrusted'];   // Codex approval policies
+const POLICIES = ['never', 'on-request', 'untrusted', 'auto'];   // Codex approval policies; 'auto' = on-request reviewed by Codex's auto_review agent
 process.on('unhandledRejection', e => { console.error(`codex-gateway: ${e.message}`); process.exit(1); });
 
 function connectOnce(msg) {
@@ -100,7 +100,8 @@ if (cmd === 'ask') {
   readline.createInterface({ input: t.stdout }).on('line', l => {
     let e; try { e = JSON.parse(l); } catch { return; }
     if (via && e.via !== via) return;
-    if (e.event === 'codex.approval.requested') console.log(`codex approval ${e.approvalId} conv=${e.conv}: ${e.what}${e.reason ? ` (reason: ${e.reason})` : ''}`);
+    if (e.event === 'codex.autoreview') console.log(`codex auto-review ${e.status}${e.risk ? ` (risk ${e.risk})` : ''} conv=${e.conv}: ${e.what}`);
+    else if (e.event === 'codex.approval.requested') console.log(`codex approval ${e.approvalId} conv=${e.conv}: ${e.what}${e.reason ? ` (reason: ${e.reason})` : ''}`);
     else console.log(`codex done ${e.reqId} conv=${e.conv} status=${e.status}`);
   });
   await new Promise(() => {});
@@ -199,6 +200,12 @@ readline.createInterface({ input: app.stdout }).on('line', line => {
   if (m.method === 'thread/tokenUsage/updated') usage.set(p.threadId, p.tokenUsage);
   if (m.method === 'item/completed' && p.item?.type === 'agentMessage') { const j = byThread.get(p.threadId); if (j) j.text = p.item.text; }
   if (m.method === 'turn/completed') finish(p.threadId, p.turn);
+  if (m.method === 'item/autoApprovalReview/completed') {            // Codex's auto-review agent decided an approval request
+    const j = byThread.get(p.threadId), a = p.action ?? {};
+    const what = a.command ?? (a.program ? [a.program, ...(a.argv ?? [])].join(' ') : a.type ?? 'action');
+    fs.appendFileSync(EVENTS, JSON.stringify({ event: 'codex.autoreview', reqId: j?.reqId, conv: j?.conv, via: j?.via, status: p.review?.status,
+      risk: p.review?.riskLevel ?? undefined, rationale: p.review?.rationale ?? undefined, what, ts: new Date().toISOString() }) + '\n');
+  }
 });
 
 function finish(threadId, turn) {
@@ -231,10 +238,11 @@ async function threadFor(conv, cwd, policy = 'never') {
 async function run(job) {
   try {
     job.isNew = !threads[job.conv];
-    const policy = job.approval ?? settings[`gw:${job.via}`]?.approval ?? (job.via ? 'on-request' : 'never');
+    const chosen = job.approval ?? settings[`gw:${job.via}`]?.approval ?? (job.via ? 'on-request' : 'never');
+    const policy = chosen === 'auto' ? 'on-request' : chosen, reviewer = chosen === 'auto' ? 'auto_review' : 'user';
     const tid = await threadFor(job.conv, job.cwd, policy);
     job.t0 = Date.now(); byThread.set(tid, job);
-    const started = await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }, ...(job.images ?? []).map(p => ({ type: 'localImage', path: p }))], model: job.model ?? settings[job.conv]?.model, cwd: job.cwd, approvalPolicy: policy, sandboxPolicy: (job.cwd || job.addDirs?.length || settings[`gw:${job.via}`]?.addDirs?.length) ? { type: 'workspaceWrite', writableRoots: [...new Set([job.cwd ?? CWD, ...(job.addDirs ?? []), ...(settings[`gw:${job.via}`]?.addDirs ?? [])])], networkAccess: false } : undefined, effort: job.effort ?? settings[job.conv]?.effort ?? (job.isNew ? DEF_EFFORT : undefined) });
+    const started = await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }, ...(job.images ?? []).map(p => ({ type: 'localImage', path: p }))], model: job.model ?? settings[job.conv]?.model, cwd: job.cwd, approvalPolicy: policy, approvalsReviewer: reviewer, sandboxPolicy: (job.cwd || job.addDirs?.length || settings[`gw:${job.via}`]?.addDirs?.length) ? { type: 'workspaceWrite', writableRoots: [...new Set([job.cwd ?? CWD, ...(job.addDirs ?? []), ...(settings[`gw:${job.via}`]?.addDirs ?? [])])], networkAccess: false } : undefined, effort: job.effort ?? settings[job.conv]?.effort ?? (job.isNew ? DEF_EFFORT : undefined) });
     job.turnId = started?.turn?.id; job.threadId = tid;
   } catch (e) {
     const ev = { event: 'codex.turn.completed', reqId: job.reqId, conv: job.conv, via: job.via, status: 'failed', error: e.message, ts: new Date().toISOString() };
@@ -267,7 +275,7 @@ net.createServer(sock => {
       if (!m.gw) return reply({ error: 'gateway name required' });
       const key = `gw:${m.gw}`, cur = settings[key] ?? {};
       if (m.policy) { cur.approval = m.policy; settings[key] = cur; fs.writeFileSync(SETTINGS, JSON.stringify(settings, null, 2)); }
-      return reply({ gateway: m.gw, approval: cur.approval ?? 'on-request (default for gateways)' });
+      return reply({ gateway: m.gw, approval: cur.approval ?? 'on-request (default for gateways)', note: cur.approval === 'auto' ? 'on-request, decided by Codex auto_review agent' : undefined });
     }
     if (m.op === 'dirs') {
       if (!m.gw) return reply({ error: 'gateway name required' });
