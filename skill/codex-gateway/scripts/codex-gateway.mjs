@@ -44,6 +44,7 @@ function connectOnce(msg) {
     s.on('connect', () => s.write(JSON.stringify(msg) + '\n'));
     s.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); const m = JSON.parse(line); if (m.final) { s.end(); res(m); } else process.stdout.write(JSON.stringify(m) + '\n'); } });
     s.on('error', rej);
+    if (!msg.wait) s.setTimeout(15000, () => { s.destroy(); console.error(`codex-gateway: no reply from bridge for '${msg.op}' (it may be older than this client): run codex-gateway stop, the next ask restarts it`); process.exit(1); });
   });
 }
 
@@ -249,6 +250,8 @@ net.createServer(sock => {
       const q = queues.get(m.conv) || []; queues.set(m.conv, q); q.push(job);
       if (q.length === 1) run(job);
       if (!m.wait) reply({ reqId: job.reqId, conv: m.conv, queuedBehind: q.length - 1 });
+      return;
     }
+    reply({ error: `unknown op '${m.op}' (bridge may be older than this client: run codex-gateway stop, the next ask restarts it)` });
   });
 }).listen(SOCK, () => log('gateway listening', SOCK, 'cwd', CWD, 'events', EVENTS));
