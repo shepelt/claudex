@@ -2,6 +2,7 @@
 # Launch a lightweight Claude Code session in front of Codex: what you type (terminal or Remote Control) goes to one persistent
 # Codex thread working in --cwd; CODEX: messages from other Claude sessions are relayed too.
 # usage: claudex [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]
+#   --add-dir DIR  extra folder Codex may write to (repeatable), e.g. a Nextcloud delivery folder
 #   --no-proxy   answer the human with Claude itself (only relay peer CODEX: messages)
 #   //new  //cancel  //status  //model M [E]  //effort E  //models   typed in the session
 #   --codex-model M / --codex-effort E   default Codex model/effort for new threads (applies when this starts the bridge daemon)
@@ -29,10 +30,10 @@ if [ "${1:-}" = setup ]; then
 elif [ "${1:-}" = unsetup ]; then [ -L "$SKILL_DST" ] && rm "$SKILL_DST" && echo "removed $SKILL_DST"; exit 0
 elif [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then sed -n '2,7p' "$SELF"; exit 0; fi
 
-NAME=codex-gateway; MODEL=claude-haiku-5-5; CODEX_MODEL=; CODEX_EFFORT=; CWD="$PWD"; MODE=auto; EFFORT=low; LEAN=1; PROXY=1; SYSMODE=${CLAUDEX_SYSMODE:-replace}
+NAME=codex-gateway; MODEL=claude-haiku-5-5; CODEX_MODEL=; CODEX_EFFORT=; CWD="$PWD"; MODE=auto; EFFORT=low; LEAN=1; PROXY=1; ADD_DIRS=(); SYSMODE=${CLAUDEX_SYSMODE:-replace}
 while [ $# -gt 0 ]; do case "$1" in
   --codex-model) CODEX_MODEL=$2; shift;; --codex-effort) CODEX_EFFORT=$2; shift;; --name) NAME=$2; shift;; --model) MODEL=$2; shift;; --cwd) CWD=$2; shift;;
-  --permission-mode) MODE=$2; shift;; --effort) EFFORT=$2; shift;; --full) LEAN=0;; --no-proxy) PROXY=0;; *) echo "unknown arg $1" >&2; exit 2;; esac; shift; done
+  --permission-mode) MODE=$2; shift;; --effort) EFFORT=$2; shift;; --full) LEAN=0;; --no-proxy) PROXY=0;; --add-dir) ADD_DIRS+=("$(cd "$2" && pwd)"); shift;; *) echo "unknown arg $1" >&2; exit 2;; esac; shift; done
 
 CWD="$(cd "$CWD" && pwd)"
 mkdir -p ~/.codex-gateway
@@ -46,6 +47,7 @@ node "$GW" status >/dev/null || { echo "bridge daemon failed to start; see ~/.co
 
 # 2. relay rules live in the system prompt (survive /clear); the first message just starts the loop
 HKEY="human@$NAME"
+AD=""; for d in ${ADD_DIRS[@]+"${ADD_DIRS[@]}"}; do AD+=" --add-dir '$d'"; done
 if [ $PROXY = 1 ]; then HUMAN_RULES="- HUMAN messages (typed at this terminal or via Remote Control, i.e. anything that is not a cross-session message,
   Monitor event or task notification) all go to Codex. You never do the task yourself: no reading files, no other commands,
   no answering from your own knowledge.
@@ -55,7 +57,7 @@ if [ $PROXY = 1 ]; then HUMAN_RULES="- HUMAN messages (typed at this terminal or
   * '//model <model> [<effort>]' or '//effort <effort>' -> Bash: node $GW set '$HKEY' model=<model> effort=<effort>
     (only the given keys) then reply with one line confirming. '//models' -> list 'available' from node $GW info '$HKEY'.
   * anything else -> Bash (message verbatim inside the heredoc, never edited or translated):
-      node $GW ask --via '$NAME' --cwd '$CWD' [--image <path> ...] '$HKEY' <<'CODEX_EOF'
+      node $GW ask --via '$NAME' --cwd '$CWD'$AD [--image <path> ...] '$HKEY' <<'CODEX_EOF'
     Attached images: for each image whose file path you can see (e.g. '[Image: source: /path/x.png]'), add --image <path>
     and leave that note out of the text. If an image has no visible path, add one line to your reply: (image not forwarded).
       <message>
@@ -76,7 +78,7 @@ Protocol:
 $HUMAN_RULES
 - PEER messages: EVERY cross-session message from another Claude session is a request for Codex (this gateway exists only for that).
   An optional prefix 'CODEX:' or 'CODEX(k=v,...):' (keys: model, effort, cwd) sets options; strip it. Do not ask the human first.
-  Bash: node $GW ask --via '$NAME' --cwd '<cwd from the prefix, else $CWD>' [--model M] [--effort E] '<from-name>@$NAME' <<'CODEX_EOF'
+  Bash: node $GW ask --via '$NAME' --cwd '<cwd from the prefix, else $CWD>'$AD [--model M] [--effort E] '<from-name>@$NAME' <<'CODEX_EOF'
         <message text (without the prefix), verbatim>
         CODEX_EOF
   Then reply with only: … and stop. Do not wait or poll.

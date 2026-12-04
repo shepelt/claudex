@@ -240,6 +240,9 @@ working directory and sandbox write root (`workspaceWrite`, `writableRoots=[cwd]
 Verified: a thread in `p1` created files there; when it tried to write to a sibling `p2`, it was **blocked** ("operation not permitted").
 Note that Codex's workspace-write sandbox always allows `/tmp` as well.
 
+Extra writable folders: `ask --add-dir DIR` (repeatable), or `claudex --add-dir DIR` for every request through that gateway, for example
+a Nextcloud delivery folder. Verified: with `--add-dir extra`, Codex wrote to `extra/` and was still blocked from a sibling `other/`.
+
 ## Reusable pieces
 
 - `skill/codex-gateway/scripts/codex-gateway.mjs`: `daemon | ask [--wait] <conv> <prompt> | release <conv> | status | stop`
