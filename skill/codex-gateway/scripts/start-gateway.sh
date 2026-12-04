@@ -2,9 +2,9 @@
 # Launch a lightweight Claude Code session in front of Codex: what you type (terminal or Remote Control) goes to one persistent
 # Codex thread working in --cwd; CODEX: messages from other Claude sessions are relayed too.
 # usage: claudex [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]
-#   --add-dir DIR  extra folder Codex may write to (repeatable), e.g. a Nextcloud delivery folder
+#   --add-dir DIR  extra folder Codex may write to (repeatable, remembered for this gateway name), e.g. a Nextcloud delivery folder
 #   --no-proxy   answer the human with Claude itself (only relay peer CODEX: messages)
-#   //new  //cancel  //status  //model M [E]  //effort E  //models   typed in the session
+#   //new  //cancel  //add-dir P  //remove-dir P  //dirs  //status  //model M [E]  //effort E  //models   typed in the session
 #   --codex-model M / --codex-effort E   default Codex model/effort for new threads (applies when this starts the bridge daemon)
 #   Run it inside tmux/screen yourself if you want it detached.
 #   --cwd    working directory for Codex threads (only used if the bridge daemon is not already running)
@@ -43,16 +43,19 @@ if ! node "$GW" status >/dev/null 2>&1; then
   for _ in $(seq 1 50); do node "$GW" status >/dev/null 2>&1 && break; sleep 0.2; done
 fi
 node "$GW" status >/dev/null || { echo "bridge daemon failed to start; see ~/.codex-gateway/daemon.log" >&2; exit 1; }
+for d in ${ADD_DIRS[@]+"${ADD_DIRS[@]}"}; do node "$GW" dirs "$NAME" add "$d" >/dev/null; done
 [ -n "$CODEX_MODEL$CODEX_EFFORT" ] && ! node "$GW" status | grep -q "\"model\": \"${CODEX_MODEL:-(codex default)}\"" && echo "note: bridge daemon was already running with other defaults; use 'codex-gateway stop' first to change them" >&2
 
 # 2. relay rules live in the system prompt (survive /clear); the first message just starts the loop
 HKEY="human@$NAME"
-AD=""; for d in ${ADD_DIRS[@]+"${ADD_DIRS[@]}"}; do AD+=" --add-dir '$d'"; done
+AD=""
 if [ $PROXY = 1 ]; then HUMAN_RULES="- HUMAN messages (typed at this terminal or via Remote Control, i.e. anything that is not a cross-session message,
   Monitor event or task notification) all go to Codex. You never do the task yourself: no reading files, no other commands,
   no answering from your own knowledge.
   * '//new'    -> Bash: node $GW reset '$HKEY'   then reply: new Codex thread.
   * '//cancel' -> Bash: node $GW cancel '$HKEY'  then reply with one line saying what was interrupted.
+  * '//add-dir <path>' / '//remove-dir <path>' -> Bash: node $GW dirs '$NAME' add|remove '<path>'
+    '//dirs' -> Bash: node $GW dirs '$NAME'. Reply with one line listing the extra writable folders (Codex can always write to $CWD).
   * '//status' -> Bash: node $GW info '$HKEY'   then reply with its lastTurn and nextTurn model/effort/cwd in two short lines.
   * '//model <model> [<effort>]' or '//effort <effort>' -> Bash: node $GW set '$HKEY' model=<model> effort=<effort>
     (only the given keys) then reply with one line confirming. '//models' -> list 'available' from node $GW info '$HKEY'.

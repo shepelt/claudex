@@ -13,6 +13,7 @@
 //   ask --via NAME ...     tag a request with the gateway that sent it
 //   media <reqId>          image/video/pdf files that exist and are mentioned in the answer (absolute paths)
 //   result <reqId>         print the full answer of a finished request
+//   dirs <gateway> [add DIR|remove DIR|clear]   extra writable folders for every request sent --via that gateway (persisted)
 //   cancel <conv|reqId>    interrupt the running Codex turn (and drop queued requests) of that conversation
 //   info <conv>            model / effort / cwd of the conversation's Codex thread (last turn and next turn)
 //   set <conv> model=M effort=E   sticky per-conversation settings ('-' clears)
@@ -113,6 +114,11 @@ if (cmd === 'ask') {
   const ev = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).find(e => e?.reqId === id);
   if (!ev) { console.error(`codex-gateway: no finished request ${id}`); process.exit(1); }
   console.log(ev.status === 'completed' ? ev.text : `[${ev.status}] ${ev.error ?? ev.text ?? ''}`); process.exit(0);
+} else if (cmd === 'dirs') {              // per-gateway extra writable folders: dirs <gateway> [add DIR | remove DIR | clear]
+  const [gw, action, dir] = rest;
+  const abs = dir ? path.resolve(dir.replace(/^~(?=$|\/)/, os.homedir())) : undefined;
+  if (action === 'add' && !(abs && fs.existsSync(abs) && fs.statSync(abs).isDirectory())) { console.error(`codex-gateway: not a folder: ${abs}`); process.exit(2); }
+  const r = await client({ op: 'dirs', gw, action, dir: abs }); console.log(JSON.stringify(r.result)); process.exit(r.result?.error ? 1 : 0);
 } else if (cmd === 'cancel') {            // interrupt a running turn: cancel <conv | reqId>; also drops queued requests of that conv
   const r = await client({ op: 'cancel', target: rest[0] }); console.log(JSON.stringify(r.result)); process.exit(r.result?.error ? 1 : 0);
 } else if (cmd === 'info') {              // model / effort / cwd actually used by a conversation's Codex thread
@@ -201,7 +207,7 @@ async function run(job) {
     job.isNew = !threads[job.conv];
     const tid = await threadFor(job.conv, job.cwd);
     job.t0 = Date.now(); byThread.set(tid, job);
-    const started = await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }, ...(job.images ?? []).map(p => ({ type: 'localImage', path: p }))], model: job.model ?? settings[job.conv]?.model, cwd: job.cwd, sandboxPolicy: (job.cwd || job.addDirs?.length) ? { type: 'workspaceWrite', writableRoots: [job.cwd ?? CWD, ...(job.addDirs ?? [])], networkAccess: false } : undefined, effort: job.effort ?? settings[job.conv]?.effort ?? (job.isNew ? DEF_EFFORT : undefined) });
+    const started = await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }, ...(job.images ?? []).map(p => ({ type: 'localImage', path: p }))], model: job.model ?? settings[job.conv]?.model, cwd: job.cwd, sandboxPolicy: (job.cwd || job.addDirs?.length || settings[`gw:${job.via}`]?.addDirs?.length) ? { type: 'workspaceWrite', writableRoots: [...new Set([job.cwd ?? CWD, ...(job.addDirs ?? []), ...(settings[`gw:${job.via}`]?.addDirs ?? [])])], networkAccess: false } : undefined, effort: job.effort ?? settings[job.conv]?.effort ?? (job.isNew ? DEF_EFFORT : undefined) });
     job.turnId = started?.turn?.id; job.threadId = tid;
   } catch (e) {
     const ev = { event: 'codex.turn.completed', reqId: job.reqId, conv: job.conv, via: job.via, status: 'failed', error: e.message, ts: new Date().toISOString() };
@@ -218,6 +224,15 @@ net.createServer(sock => {
   readline.createInterface({ input: sock }).on('line', line => {
     const m = JSON.parse(line); const reply = result => sock.end(JSON.stringify({ final: true, result }) + '\n');
     if (m.op === 'status') return reply({ cwd: CWD, defaults: { model: DEF_MODEL ?? '(codex default)', effort: DEF_EFFORT ?? '(codex default)' }, threads, busy: [...byThread.values()].map(j => ({ conv: j.conv, reqId: j.reqId, sec: (Date.now() - j.t0) / 1000 })), queued: Object.fromEntries([...queues].map(([k, v]) => [k, Math.max(0, v.length - 1)])) });
+    if (m.op === 'dirs') {
+      if (!m.gw) return reply({ error: 'gateway name required' });
+      const key = `gw:${m.gw}`, cur = settings[key] ?? { addDirs: [] }; cur.addDirs ??= [];
+      if (m.action === 'add' && !cur.addDirs.includes(m.dir)) cur.addDirs.push(m.dir);
+      if (m.action === 'remove') cur.addDirs = cur.addDirs.filter(d => d !== m.dir);
+      if (m.action === 'clear') cur.addDirs = [];
+      settings[key] = cur; fs.writeFileSync(SETTINGS, JSON.stringify(settings, null, 2));
+      return reply({ gateway: m.gw, addDirs: cur.addDirs, note: m.action ? 'applies from the next request' : undefined });
+    }
     if (m.op === 'cancel') {
       const running = [...byThread.values()].find(j => j.conv === m.target || j.reqId === m.target);
       const conv = running?.conv ?? [...queues.values()].flat().find(j => j.reqId === m.target)?.conv ?? m.target;
