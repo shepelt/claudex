@@ -157,7 +157,7 @@ starts the bridge daemon if needed, then a Claude Code session with the relay ru
 (they survive `/clear`) and a first message that arms the Monitor. It runs in the current terminal. It clears inherited
 `CLAUDE_CODE_*` session variables, so it registers as its own session even when started from inside another Claude session.
 The default is a lean relay (`--effort low`, only Bash/Monitor/SendMessage/ToolSearch/TaskStop, Bash limited to the bridge,
-no MCP servers, no skills list): 7.6k–16k context per call versus ~60k, and 4.5× fewer cached tokens re-read. `--full` turns this off.
+no MCP servers; slash commands and skills stay available): ~7.6k–16k context per call versus ~60k, and 4.5× fewer cached tokens re-read. `--full` turns this off. (An earlier version also passed `--disable-slash-commands`, which removed `/remote-control`; it was dropped.)
 
 Measured with Haiku 5.5 as the gateway (A and B sent at the same moment, then one follow-up):
 - Concurrent: both got `97` back; round trips 14.9 s / 15.1 s. The gateway handled both messages and both events in one burst.
