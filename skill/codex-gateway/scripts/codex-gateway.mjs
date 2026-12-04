@@ -110,9 +110,16 @@ if (cmd === 'ask') {
   const ev = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).find(e => e?.reqId === id && e.event === 'codex.turn.completed');
   if (!ev) { console.error(`codex-gateway: no finished request ${id}`); process.exit(1); }
   const text = ev.text ?? '', base = ev.cwd ?? CWD, found = new Set();
-  const re = /(?:\]\(<?|`|^|\s|["'(])((?:~|\.{0,2}\/|[A-Za-z0-9_])[^\s`"'<>()\]]*?\.(?:png|jpe?g|gif|webp|svg|mp4|mov|webm|pdf))(?=>?\)|`|\s|["').,:;]|$)/gim;
-  for (const m of text.matchAll(re)) {
-    let p = m[1].replace(/^~(?=\/)/, os.homedir()); p = path.isAbsolute(p) ? p : path.resolve(base, p);
+  const EXT = /\.(png|jpe?g|gif|webp|svg|mp4|mov|webm|pdf)$/i, cands = [];
+  for (const m of text.matchAll(/\]\(<([^>\n]+)>\)/g)) cands.push(m[1]);           // [x](</path with spaces.png>)
+  for (const m of text.matchAll(/\]\(([^)\s<>]+)\)/g)) cands.push(m[1]);          // [x](path.png) / (path%20x.png)
+  for (const m of text.matchAll(/`([^`\n]+)`/g)) cands.push(m[1]);                  // `path with spaces.png`
+  for (const m of text.matchAll(/(?:^|[\s"'(])((?:~|\.{0,2}\/|\w)[^\s"'<>()`\]]*)/g)) cands.push(m[1]);   // bare path
+  for (let c of cands) {
+    c = c.trim().replace(/[.,:;]+$/, '').replace(/#L?\d+(-L?\d+)?$/, '');
+    if (!EXT.test(c)) continue;
+    try { if (/%[0-9a-f]{2}/i.test(c)) c = decodeURIComponent(c); } catch {}
+    let p = c.replace(/^file:\/\//, '').replace(/^~(?=\/)/, os.homedir()); p = path.isAbsolute(p) ? p : path.resolve(base, p);
     if (fs.existsSync(p) && fs.statSync(p).isFile()) found.add(p);
   }
   for (const p of found) console.log(p); process.exit(0);

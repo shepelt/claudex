@@ -214,8 +214,10 @@ hasn't been checked yet.
 - **Out:** `codex-gateway media <reqId>` lists image/video/PDF files that exist and are mentioned in Codex's answer (markdown links, code
   spans, bare paths; relative paths resolve against the request's cwd). Verified with two SVGs, one in a subfolder. `claudex` sends them
   with `SendUserFile`, which Claude Code only offers while `/remote-control` is active (verified), so they show up on your phone or in the browser.
-- Not yet verified end to end: attaching an image from the Claude app over Remote Control (whether a file path is visible to the
-  model) and receiving the file on the phone.
+- Verified end to end on a phone over Remote Control: "show me one" brought Codex's over-paint up inline in the chat.
+  Two fixes were needed: paths with spaces in `](</…>)` links (Nextcloud's `game dev/…`), and `Read` in claudex's tools
+  (Claude Code treats `SendUserFile` as a file read: "that action is disabled" otherwise).
+- Not yet verified: attaching an image *from* the phone (whether the upload comes with a file path the model can see).
 
 ## Approvals in chat (Codex asks, you answer)
 
