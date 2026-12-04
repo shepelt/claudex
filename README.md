@@ -198,6 +198,14 @@ gateway sees only its own requests. A peer's `CODEX:` request runs in that gatew
 a thread per peer and gateway (`claudeA@codex-b`), so asking two gateways never mixes contexts. Verified: Claude A asked codex-b
 "run pwd" and got codex-b's folder back.
 
+## Messages from other sessions
+
+Every message another Claude session sends to `claudex` goes to Codex; the `CODEX:` / `CODEX(k=v):` prefix is optional and only sets options.
+Replies are marked `CODEX-REPLY [reqId] (automated answer from Codex via <gateway>; no reply needed…)` so the two models don't keep
+answering each other. Verified: Claude A sent a plain message, got Codex's answer, and did not reply back (exactly one Codex turn).
+Also observed: a message from a session on **another machine** (over Remote Control) reached `claudex`. Its reply back across machines
+hasn't been checked yet.
+
 ## Cancel, inspect, switch model (verified on an isolated test bridge)
 
 - `codex-gateway cancel <conv|reqId>`: `turn/interrupt` on the running turn and drop that conversation's queued requests. The event
