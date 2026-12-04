@@ -219,7 +219,9 @@ hasn't been checked yet.
 
 ## Approvals in chat (Codex asks, you answer)
 
-Requests through a gateway run with Codex approval policy `on-request`; direct `ask` calls without `--via` keep `never`. When Codex wants to
+Approval policy is a launch parameter: `claudex --approval on-request|never|untrusted` (default `on-request`). It is stored per gateway, and
+`codex-gateway policy <gw> [P]` shows or changes it; `ask --approval P` overrides it for one request. Direct `ask` calls without `--via` default to `never`.
+Verified: `never` meant blocked, with no request ("approval policy prevents me from requesting permission"); `on-request` produced an approval request; an invalid value is rejected. When Codex wants to
 leave its sandbox (for example to copy into Nextcloud), the bridge holds Codex's approval request and logs it. `claudex` shows
 `Codex asks [id] (conv): run: cp … - //yes, //yes-session or //no`. Answer in chat, or use `codex-gateway approve|deny [--session] --via <gw> [id]`.
 Requests from other sessions are approved by the gateway's human too; peers can't answer. Verified on an isolated bridge: blocked, then asked,

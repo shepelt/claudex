@@ -2,6 +2,8 @@
 # Launch a lightweight Claude Code session in front of Codex: what you type (terminal or Remote Control) goes to one persistent
 # Codex thread working in --cwd; CODEX: messages from other Claude sessions are relayed too.
 # usage: claudex [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]
+#   --approval P   Codex approval policy: on-request (default: Codex asks you in chat when it needs to leave its sandbox),
+#                  never (never asks; sandbox blocks), untrusted (asks before any command it doesn't consider safe)
 #   --add-dir DIR  extra folder Codex may write to (repeatable, remembered for this gateway name), e.g. a Nextcloud delivery folder
 #   --no-proxy   answer the human with Claude itself (only relay peer CODEX: messages)
 #   //yes //yes-session //no (answer Codex approval requests)  //new  //cancel  //add-dir P  //remove-dir P  //dirs  //status  //model M [E]  //effort E  //models   typed in the session
@@ -30,10 +32,10 @@ if [ "${1:-}" = setup ]; then
 elif [ "${1:-}" = unsetup ]; then [ -L "$SKILL_DST" ] && rm "$SKILL_DST" && echo "removed $SKILL_DST"; exit 0
 elif [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then sed -n '2,7p' "$SELF"; exit 0; fi
 
-NAME=codex-gateway; MODEL=claude-haiku-5-5; CODEX_MODEL=; CODEX_EFFORT=; CWD="$PWD"; MODE=auto; EFFORT=low; LEAN=1; PROXY=1; ADD_DIRS=(); SYSMODE=${CLAUDEX_SYSMODE:-replace}
+NAME=codex-gateway; MODEL=claude-haiku-5-5; CODEX_MODEL=; CODEX_EFFORT=; CWD="$PWD"; MODE=auto; EFFORT=low; LEAN=1; PROXY=1; ADD_DIRS=(); APPROVAL=on-request; SYSMODE=${CLAUDEX_SYSMODE:-replace}
 while [ $# -gt 0 ]; do case "$1" in
   --codex-model) CODEX_MODEL=$2; shift;; --codex-effort) CODEX_EFFORT=$2; shift;; --name) NAME=$2; shift;; --model) MODEL=$2; shift;; --cwd) CWD=$2; shift;;
-  --permission-mode) MODE=$2; shift;; --effort) EFFORT=$2; shift;; --full) LEAN=0;; --no-proxy) PROXY=0;; --add-dir) ADD_DIRS+=("$(cd "$2" && pwd)"); shift;; *) echo "unknown arg $1" >&2; exit 2;; esac; shift; done
+  --permission-mode) MODE=$2; shift;; --effort) EFFORT=$2; shift;; --full) LEAN=0;; --no-proxy) PROXY=0;; --approval) APPROVAL=$2; shift;; --add-dir) ADD_DIRS+=("$(cd "$2" && pwd)"); shift;; *) echo "unknown arg $1" >&2; exit 2;; esac; shift; done
 
 CWD="$(cd "$CWD" && pwd)"
 mkdir -p ~/.codex-gateway
@@ -44,6 +46,7 @@ if ! node "$GW" status >/dev/null 2>&1; then
 fi
 node "$GW" status >/dev/null || { echo "bridge daemon failed to start; see ~/.codex-gateway/daemon.log" >&2; exit 1; }
 for d in ${ADD_DIRS[@]+"${ADD_DIRS[@]}"}; do node "$GW" dirs "$NAME" add "$d" >/dev/null; done
+node "$GW" policy "$NAME" "$APPROVAL" >/dev/null || exit 2
 [ -n "$CODEX_MODEL$CODEX_EFFORT" ] && ! node "$GW" status | grep -q "\"model\": \"${CODEX_MODEL:-(codex default)}\"" && echo "note: bridge daemon was already running with other defaults; use 'codex-gateway stop' first to change them" >&2
 
 # 2. relay rules live in the system prompt (survive /clear); the first message just starts the loop

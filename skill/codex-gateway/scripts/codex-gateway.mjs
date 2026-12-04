@@ -14,6 +14,8 @@
 //   media <reqId>          image/video/pdf files that exist and are mentioned in the answer (absolute paths)
 //   result <reqId>         print the full answer of a finished request
 //   dirs <gateway> [add DIR|remove DIR|clear]   extra writable folders for every request sent --via that gateway (persisted)
+//   policy <gateway> [never|on-request|untrusted]   Codex approval policy for that gateway's requests (persisted; default on-request)
+//   ask --approval P ...    per-request approval policy
 //   approve [--session] [--via GW] [id] / deny [--via GW] [id]   answer a Codex approval request (gateway requests run with approvals on-request)
 //   cancel <conv|reqId>    interrupt the running Codex turn (and drop queued requests) of that conversation
 //   info <conv>            model / effort / cwd of the conversation's Codex thread (last turn and next turn)
@@ -40,6 +42,7 @@ const DEF_MODEL = process.env.GW_CODEX_MODEL || undefined, DEF_EFFORT = process.
 fs.mkdirSync(HOME, { recursive: true });
 
 const [cmd, ...rest] = process.argv.slice(2);
+const POLICIES = ['never', 'on-request', 'untrusted'];   // Codex approval policies
 process.on('unhandledRejection', e => { console.error(`codex-gateway: ${e.message}`); process.exit(1); });
 
 function connectOnce(msg) {
@@ -81,12 +84,13 @@ async function client(msg, { autostart = false } = {}) {
 }
 
 if (cmd === 'ask') {
-  let wait = false, model, effort, cwd, via; const images = [], addDirs = [];
-  while (rest[0]?.startsWith('--')) { const f = rest.shift(); if (f === '--wait') wait = true; else if (f === '--model') model = rest.shift(); else if (f === '--effort') effort = rest.shift(); else if (f === '--cwd') cwd = path.resolve(rest.shift()); else if (f === '--via') via = rest.shift(); else if (f === '--image') images.push(path.resolve(rest.shift())); else if (f === '--add-dir') addDirs.push(path.resolve(rest.shift())); else { console.error(`unknown flag ${f}`); process.exit(2); } }
+  let wait = false, model, effort, cwd, via, approval; const images = [], addDirs = [];
+  while (rest[0]?.startsWith('--')) { const f = rest.shift(); if (f === '--wait') wait = true; else if (f === '--model') model = rest.shift(); else if (f === '--effort') effort = rest.shift(); else if (f === '--cwd') cwd = path.resolve(rest.shift()); else if (f === '--via') via = rest.shift(); else if (f === '--image') images.push(path.resolve(rest.shift())); else if (f === '--add-dir') addDirs.push(path.resolve(rest.shift())); else if (f === '--approval') approval = rest.shift(); else { console.error(`unknown flag ${f}`); process.exit(2); } }
   const [conv, ...words] = rest;
   const prompt = words.join(' ') || fs.readFileSync(0, 'utf8');
   for (const im of images) if (!fs.existsSync(im)) { console.error(`codex-gateway: image not found: ${im}`); process.exit(2); }
-  const r = await client({ op: 'ask', conv, prompt, wait, model, effort, cwd, via, images, addDirs }, { autostart: true });
+  if (approval && !POLICIES.includes(approval)) { console.error(`codex-gateway: --approval must be one of ${POLICIES.join(', ')}`); process.exit(2); }
+  const r = await client({ op: 'ask', conv, prompt, wait, model, effort, cwd, via, images, addDirs, approval }, { autostart: true });
   console.log(JSON.stringify(r.result));
   process.exit(r.result?.error ? 1 : 0);
 } else if (cmd === 'watch') {             // follow events, one compact line per finished turn; --via NAME = only that gateway's requests
@@ -120,6 +124,10 @@ if (cmd === 'ask') {
   let via, id, decision = cmd === 'deny' ? 'deny' : 'accept';
   while (rest.length) { const a = rest.shift(); if (a === '--via') via = rest.shift(); else if (a === '--session') decision = 'session'; else id = a; }
   const r = await client({ op: 'approve', via, id, decision }); console.log(JSON.stringify(r.result)); process.exit(r.result?.error ? 1 : 0);
+} else if (cmd === 'policy') {            // per-gateway Codex approval policy: policy <gateway> [never|on-request|untrusted]
+  const [gw, pol] = rest;
+  if (pol && !POLICIES.includes(pol)) { console.error(`codex-gateway: policy must be one of ${POLICIES.join(', ')}`); process.exit(2); }
+  const r = await client({ op: 'policy', gw, policy: pol }); console.log(JSON.stringify(r.result)); process.exit(r.result?.error ? 1 : 0);
 } else if (cmd === 'dirs') {              // per-gateway extra writable folders: dirs <gateway> [add DIR | remove DIR | clear]
   const [gw, action, dir] = rest;
   const abs = dir ? path.resolve(dir.replace(/^~(?=$|\/)/, os.homedir())) : undefined;
@@ -223,7 +231,7 @@ async function threadFor(conv, cwd, policy = 'never') {
 async function run(job) {
   try {
     job.isNew = !threads[job.conv];
-    const policy = job.via ? 'on-request' : 'never';
+    const policy = job.approval ?? settings[`gw:${job.via}`]?.approval ?? (job.via ? 'on-request' : 'never');
     const tid = await threadFor(job.conv, job.cwd, policy);
     job.t0 = Date.now(); byThread.set(tid, job);
     const started = await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }, ...(job.images ?? []).map(p => ({ type: 'localImage', path: p }))], model: job.model ?? settings[job.conv]?.model, cwd: job.cwd, approvalPolicy: policy, sandboxPolicy: (job.cwd || job.addDirs?.length || settings[`gw:${job.via}`]?.addDirs?.length) ? { type: 'workspaceWrite', writableRoots: [...new Set([job.cwd ?? CWD, ...(job.addDirs ?? []), ...(settings[`gw:${job.via}`]?.addDirs ?? [])])], networkAccess: false } : undefined, effort: job.effort ?? settings[job.conv]?.effort ?? (job.isNew ? DEF_EFFORT : undefined) });
@@ -254,6 +262,12 @@ net.createServer(sock => {
         : { decision: ok ? (session ? 'acceptForSession' : 'accept') : 'decline' };
       app.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: a.rpcId, result }) + '\n');
       return reply({ approvalId: aid, conv: a.conv, decision: m.decision ?? 'accept', stillPending: [...approvals.keys()].filter(k => approvals.get(k).via === m.via) });
+    }
+    if (m.op === 'policy') {
+      if (!m.gw) return reply({ error: 'gateway name required' });
+      const key = `gw:${m.gw}`, cur = settings[key] ?? {};
+      if (m.policy) { cur.approval = m.policy; settings[key] = cur; fs.writeFileSync(SETTINGS, JSON.stringify(settings, null, 2)); }
+      return reply({ gateway: m.gw, approval: cur.approval ?? 'on-request (default for gateways)' });
     }
     if (m.op === 'dirs') {
       if (!m.gw) return reply({ error: 'gateway name required' });
@@ -306,7 +320,7 @@ net.createServer(sock => {
     if (m.op === 'stop') { reply({ stopping: true }); setTimeout(() => { app.kill(); process.exit(0); }, 100); return; }
     if (m.op === 'ask') {
       if (!m.conv || !m.prompt) return reply({ error: 'conv and prompt required' });
-      const job = { conv: m.conv, prompt: m.prompt, images: m.images, addDirs: m.addDirs, model: m.model, cwd: m.cwd, via: m.via, effort: m.effort, reqId: `r${Date.now().toString(36)}${(++seq).toString(36)}`, waiters: [] };
+      const job = { conv: m.conv, prompt: m.prompt, images: m.images, addDirs: m.addDirs, approval: m.approval, model: m.model, cwd: m.cwd, via: m.via, effort: m.effort, reqId: `r${Date.now().toString(36)}${(++seq).toString(36)}`, waiters: [] };
       if (m.wait) job.waiters.push(ev => reply(ev));
       const q = queues.get(m.conv) || []; queues.set(m.conv, q); q.push(job);
       if (q.length === 1) run(job);
