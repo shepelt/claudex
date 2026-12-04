@@ -14,6 +14,7 @@
 //   media <reqId>          image/video/pdf files that exist and are mentioned in the answer (absolute paths)
 //   result <reqId>         print the full answer of a finished request
 //   dirs <gateway> [add DIR|remove DIR|clear]   extra writable folders for every request sent --via that gateway (persisted)
+//   approve [--session] [--via GW] [id] / deny [--via GW] [id]   answer a Codex approval request (gateway requests run with approvals on-request)
 //   cancel <conv|reqId>    interrupt the running Codex turn (and drop queued requests) of that conversation
 //   info <conv>            model / effort / cwd of the conversation's Codex thread (last turn and next turn)
 //   set <conv> model=M effort=E   sticky per-conversation settings ('-' clears)
@@ -95,12 +96,13 @@ if (cmd === 'ask') {
   readline.createInterface({ input: t.stdout }).on('line', l => {
     let e; try { e = JSON.parse(l); } catch { return; }
     if (via && e.via !== via) return;
-    console.log(`codex done ${e.reqId} conv=${e.conv} status=${e.status}`);
+    if (e.event === 'codex.approval.requested') console.log(`codex approval ${e.approvalId} conv=${e.conv}: ${e.what}${e.reason ? ` (reason: ${e.reason})` : ''}`);
+    else console.log(`codex done ${e.reqId} conv=${e.conv} status=${e.status}`);
   });
   await new Promise(() => {});
 } else if (cmd === 'media') {             // existing image/video/pdf files mentioned in a finished answer, one absolute path per line
   const id = rest[0]; const lines = fs.existsSync(EVENTS) ? fs.readFileSync(EVENTS, 'utf8').trim().split('\n').reverse() : [];
-  const ev = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).find(e => e?.reqId === id);
+  const ev = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).find(e => e?.reqId === id && e.event === 'codex.turn.completed');
   if (!ev) { console.error(`codex-gateway: no finished request ${id}`); process.exit(1); }
   const text = ev.text ?? '', base = ev.cwd ?? CWD, found = new Set();
   const re = /(?:\]\(<?|`|^|\s|["'(])((?:~|\.{0,2}\/|[A-Za-z0-9_])[^\s`"'<>()\]]*?\.(?:png|jpe?g|gif|webp|svg|mp4|mov|webm|pdf))(?=>?\)|`|\s|["').,:;]|$)/gim;
@@ -111,9 +113,13 @@ if (cmd === 'ask') {
   for (const p of found) console.log(p); process.exit(0);
 } else if (cmd === 'result') {            // print the full Codex answer of a finished request (from events.jsonl)
   const id = rest[0]; const lines = fs.existsSync(EVENTS) ? fs.readFileSync(EVENTS, 'utf8').trim().split('\n').reverse() : [];
-  const ev = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).find(e => e?.reqId === id);
+  const ev = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).find(e => e?.reqId === id && e.event === 'codex.turn.completed');
   if (!ev) { console.error(`codex-gateway: no finished request ${id}`); process.exit(1); }
   console.log(ev.status === 'completed' ? ev.text : `[${ev.status}] ${ev.error ?? ev.text ?? ''}`); process.exit(0);
+} else if (cmd === 'approve' || cmd === 'deny') {   // approve [--session] [--via GW] [approvalId] | deny [--via GW] [approvalId]  (default: latest pending of that gateway)
+  let via, id, decision = cmd === 'deny' ? 'deny' : 'accept';
+  while (rest.length) { const a = rest.shift(); if (a === '--via') via = rest.shift(); else if (a === '--session') decision = 'session'; else id = a; }
+  const r = await client({ op: 'approve', via, id, decision }); console.log(JSON.stringify(r.result)); process.exit(r.result?.error ? 1 : 0);
 } else if (cmd === 'dirs') {              // per-gateway extra writable folders: dirs <gateway> [add DIR | remove DIR | clear]
   const [gw, action, dir] = rest;
   const abs = dir ? path.resolve(dir.replace(/^~(?=$|\/)/, os.homedir())) : undefined;
@@ -148,6 +154,7 @@ const loaded = new Set();            // threadIds live in this app-server proces
 const byThread = new Map();          // threadId -> {conv, reqId, t0, text, waiters, prompt}
 const queues = new Map();            // conv -> [jobs] (one turn at a time per conversation)
 const usage = new Map();
+const approvals = new Map();                         // approvalId -> pending Codex approval request
 const SETTINGS = path.join(HOME, 'settings.json');   // conv -> {model, effort}, applied to every turn of that conv
 const settings = fs.existsSync(SETTINGS) ? JSON.parse(fs.readFileSync(SETTINGS, 'utf8')) : {};
 let modelCache;
@@ -166,8 +173,19 @@ let seq = 0;
 readline.createInterface({ input: app.stdout }).on('line', line => {
   let m; try { m = JSON.parse(line); } catch { return; }
   if (m.id != null && !m.method) { const p = pending.get(m.id); pending.delete(m.id); return m.error ? p?.rej(new Error(JSON.stringify(m.error))) : p?.res(m.result); }
-  if (m.id != null && m.method) { // server->client request (approvals etc.). We run with approvalPolicy=never; decline anything else.
-    log('server request', m.method); app.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { decision: 'decline' } }) + '\n'); return;
+  if (m.id != null && m.method) { // server->client request: approvals are held until a human answers (approve/deny); anything else is declined
+    const p = m.params || {}, job = byThread.get(p.threadId);
+    if (/requestApproval$/.test(m.method) && job) {
+      const aid = `a${(++seq).toString(36)}`;
+      const what = m.method.includes('commandExecution') ? `run: ${p.command ?? '(command)'}${p.cwd ? ` (in ${p.cwd})` : ''}`
+        : m.method.includes('fileChange') ? `change files${p.grantRoot ? ` under ${p.grantRoot}` : ''}`
+        : `extra permissions: ${JSON.stringify(p.permissions)}`;
+      approvals.set(aid, { rpcId: m.id, method: m.method, params: p, conv: job.conv, via: job.via, reqId: job.reqId });
+      fs.appendFileSync(EVENTS, JSON.stringify({ event: 'codex.approval.requested', approvalId: aid, reqId: job.reqId, conv: job.conv, via: job.via, what, reason: p.reason ?? undefined, ts: new Date().toISOString() }) + '\n');
+      log('approval requested', aid, m.method); return;
+    }
+    log('server request declined', m.method);
+    app.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: m.method.includes('permissions') ? { permissions: {} } : { decision: 'decline' } }) + '\n'); return;
   }
   const p = m.params || {};
   if (m.method === 'thread/tokenUsage/updated') usage.set(p.threadId, p.tokenUsage);
@@ -186,7 +204,7 @@ function finish(threadId, turn) {
   const q = queues.get(j.conv); q.shift(); if (q.length) run(q[0]);
 }
 
-async function threadFor(conv, cwd) {
+async function threadFor(conv, cwd, policy = 'never') {
   let tid = threads[conv];
   if (tid && !loaded.has(tid)) {
     try { await rpc('thread/resume', { threadId: tid }); loaded.add(tid); log('resumed', conv, tid); }
@@ -195,7 +213,7 @@ async function threadFor(conv, cwd) {
       log('resume failed, new thread', conv, e.message); tid = null; }
   }
   if (!tid) {
-    const r = await rpc('thread/start', { cwd: cwd || CWD, approvalPolicy: 'never', sandbox: 'workspace-write', model: DEF_MODEL });
+    const r = await rpc('thread/start', { cwd: cwd || CWD, approvalPolicy: policy, sandbox: 'workspace-write', model: DEF_MODEL });
     tid = r.thread.id; threads[conv] = tid; loaded.add(tid);
     fs.writeFileSync(THREADS, JSON.stringify(threads, null, 2));
   }
@@ -205,9 +223,10 @@ async function threadFor(conv, cwd) {
 async function run(job) {
   try {
     job.isNew = !threads[job.conv];
-    const tid = await threadFor(job.conv, job.cwd);
+    const policy = job.via ? 'on-request' : 'never';
+    const tid = await threadFor(job.conv, job.cwd, policy);
     job.t0 = Date.now(); byThread.set(tid, job);
-    const started = await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }, ...(job.images ?? []).map(p => ({ type: 'localImage', path: p }))], model: job.model ?? settings[job.conv]?.model, cwd: job.cwd, sandboxPolicy: (job.cwd || job.addDirs?.length || settings[`gw:${job.via}`]?.addDirs?.length) ? { type: 'workspaceWrite', writableRoots: [...new Set([job.cwd ?? CWD, ...(job.addDirs ?? []), ...(settings[`gw:${job.via}`]?.addDirs ?? [])])], networkAccess: false } : undefined, effort: job.effort ?? settings[job.conv]?.effort ?? (job.isNew ? DEF_EFFORT : undefined) });
+    const started = await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }, ...(job.images ?? []).map(p => ({ type: 'localImage', path: p }))], model: job.model ?? settings[job.conv]?.model, cwd: job.cwd, approvalPolicy: policy, sandboxPolicy: (job.cwd || job.addDirs?.length || settings[`gw:${job.via}`]?.addDirs?.length) ? { type: 'workspaceWrite', writableRoots: [...new Set([job.cwd ?? CWD, ...(job.addDirs ?? []), ...(settings[`gw:${job.via}`]?.addDirs ?? [])])], networkAccess: false } : undefined, effort: job.effort ?? settings[job.conv]?.effort ?? (job.isNew ? DEF_EFFORT : undefined) });
     job.turnId = started?.turn?.id; job.threadId = tid;
   } catch (e) {
     const ev = { event: 'codex.turn.completed', reqId: job.reqId, conv: job.conv, via: job.via, status: 'failed', error: e.message, ts: new Date().toISOString() };
@@ -224,6 +243,18 @@ net.createServer(sock => {
   readline.createInterface({ input: sock }).on('line', line => {
     const m = JSON.parse(line); const reply = result => sock.end(JSON.stringify({ final: true, result }) + '\n');
     if (m.op === 'status') return reply({ cwd: CWD, defaults: { model: DEF_MODEL ?? '(codex default)', effort: DEF_EFFORT ?? '(codex default)' }, threads, busy: [...byThread.values()].map(j => ({ conv: j.conv, reqId: j.reqId, sec: (Date.now() - j.t0) / 1000 })), queued: Object.fromEntries([...queues].map(([k, v]) => [k, Math.max(0, v.length - 1)])) });
+    if (m.op === 'approve') {
+      const ids = m.id ? [m.id] : [...approvals.keys()].filter(k => approvals.get(k).via === m.via);
+      const aid = ids[ids.length - 1]; const a = approvals.get(aid);
+      if (!a) return reply({ error: 'no pending approval' });
+      approvals.delete(aid);
+      const ok = m.decision !== 'deny', session = m.decision === 'session';
+      const result = a.method.includes('permissions')
+        ? { permissions: ok ? a.params.permissions : {}, scope: session ? 'session' : 'turn' }
+        : { decision: ok ? (session ? 'acceptForSession' : 'accept') : 'decline' };
+      app.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: a.rpcId, result }) + '\n');
+      return reply({ approvalId: aid, conv: a.conv, decision: m.decision ?? 'accept', stillPending: [...approvals.keys()].filter(k => approvals.get(k).via === m.via) });
+    }
     if (m.op === 'dirs') {
       if (!m.gw) return reply({ error: 'gateway name required' });
       const key = `gw:${m.gw}`, cur = settings[key] ?? { addDirs: [] }; cur.addDirs ??= [];

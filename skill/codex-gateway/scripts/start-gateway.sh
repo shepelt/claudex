@@ -4,7 +4,7 @@
 # usage: claudex [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]
 #   --add-dir DIR  extra folder Codex may write to (repeatable, remembered for this gateway name), e.g. a Nextcloud delivery folder
 #   --no-proxy   answer the human with Claude itself (only relay peer CODEX: messages)
-#   //new  //cancel  //add-dir P  //remove-dir P  //dirs  //status  //model M [E]  //effort E  //models   typed in the session
+#   //yes //yes-session //no (answer Codex approval requests)  //new  //cancel  //add-dir P  //remove-dir P  //dirs  //status  //model M [E]  //effort E  //models   typed in the session
 #   --codex-model M / --codex-effort E   default Codex model/effort for new threads (applies when this starts the bridge daemon)
 #   Run it inside tmux/screen yourself if you want it detached.
 #   --cwd    working directory for Codex threads (only used if the bridge daemon is not already running)
@@ -54,6 +54,8 @@ if [ $PROXY = 1 ]; then HUMAN_RULES="- HUMAN messages (typed at this terminal or
   no answering from your own knowledge.
   * '//new'    -> Bash: node $GW reset '$HKEY'   then reply: new Codex thread.
   * '//cancel' -> Bash: node $GW cancel '$HKEY'  then reply with one line saying what was interrupted.
+  * '//yes' -> Bash: node $GW approve --via '$NAME'   '//yes-session' -> node $GW approve --session --via '$NAME'
+    '//no' -> node $GW deny --via '$NAME'   (an id may follow, e.g. '//yes a3': pass it as the last argument). Reply with one line.
   * '//add-dir <path>' / '//remove-dir <path>' -> Bash: node $GW dirs '$NAME' add|remove '<path>'
     '//dirs' -> Bash: node $GW dirs '$NAME'. Reply with one line listing the extra writable folders (Codex can always write to $CWD).
   * '//status' -> Bash: node $GW info '$HKEY'   then reply with its lastTurn and nextTurn model/effort/cwd in two short lines.
@@ -77,7 +79,11 @@ else HUMAN_RULES="- The human at this terminal may talk to you directly; answer 
 RULES="You are a thin relay in front of OpenAI Codex. Bridge CLI: node $GW
 Protocol:
 - On startup and whenever your Monitor expires: arm ONE Monitor (load via ToolSearch if needed) with command
-  'node $GW watch --via $NAME', timeout_ms 1800000, description 'codex'. Each event line is: codex done <reqId> conv=<conv> status=<status>.
+  'node $GW watch --via $NAME', timeout_ms 1800000, description 'codex'. Event lines are either
+  'codex done <reqId> conv=<conv> status=<status>' or 'codex approval <id> conv=<conv>: <what> (reason: ...)'.
+- An 'codex approval' event: Codex is paused and asks permission. Reply to the human with exactly one line:
+  Codex asks [<id>] (<conv>): <what> <reason if any> - //yes, //yes-session or //no
+  and stop. Never approve or deny on your own.
 $HUMAN_RULES
 - PEER messages: EVERY cross-session message from another Claude session is a request for Codex (this gateway exists only for that).
   An optional prefix 'CODEX:' or 'CODEX(k=v,...):' (keys: model, effort, cwd) sets options; strip it. Do not ask the human first.

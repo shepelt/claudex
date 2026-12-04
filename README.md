@@ -217,6 +217,14 @@ hasn't been checked yet.
 - Not yet verified end to end: attaching an image from the Claude app over Remote Control (whether a file path is visible to the
   model) and receiving the file on the phone.
 
+## Approvals in chat (Codex asks, you answer)
+
+Requests through a gateway run with Codex approval policy `on-request`; direct `ask` calls without `--via` keep `never`. When Codex wants to
+leave its sandbox (for example to copy into Nextcloud), the bridge holds Codex's approval request and logs it. `claudex` shows
+`Codex asks [id] (conv): run: cp … - //yes, //yes-session or //no`. Answer in chat, or use `codex-gateway approve|deny [--session] --via <gw> [id]`.
+Requests from other sessions are approved by the gateway's human too; peers can't answer. Verified on an isolated bridge: blocked, then asked,
+then `//yes` copied the file. `//no` gave "permission request was declined"; nothing was written.
+
 ## Cancel, inspect, switch model (verified on an isolated test bridge)
 
 - `codex-gateway cancel <conv|reqId>`: `turn/interrupt` on the running turn and drop that conversation's queued requests. The event
