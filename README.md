@@ -11,7 +11,7 @@ Requirements: macOS or Linux, Node ≥ 18, [Codex CLI](https://github.com/openai
 Claude Code (cross-session messaging + Monitor), and optionally tmux.
 
 ```bash
-npm install -g github:<owner>/<repo>     # or, from a clone: npm link
+npm install -g github:shepelt/claudex     # or, from a clone: npm link
 claudex setup                        # checks prerequisites, links the skill into ~/.claude/skills
 ```
 It only creates symlinks and has no npm dependencies. Commands:
