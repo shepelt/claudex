@@ -10,6 +10,7 @@
 //   ask --cwd DIR ...       working dir (and sandbox write root) for that thread; default: the daemon's GW_CWD
 // Defaults for new threads: GW_CODEX_MODEL, GW_CODEX_EFFORT env vars of the daemon (else Codex's own default)
 //   watch [--via NAME]    follow finished turns as one short line each (for Claude Code's Monitor)
+//   watch --via NAME --once   wait for the next event(s), print, exit (cursor file: nothing missed between runs)
 //   ask --via NAME ...     tag a request with the gateway that sent it
 //   media <reqId>          image/video/pdf files that exist and are mentioned in the answer (absolute paths)
 //   result <reqId>         print the full answer of a finished request
@@ -94,15 +95,33 @@ if (cmd === 'ask') {
   console.log(JSON.stringify(r.result));
   process.exit(r.result?.error ? 1 : 0);
 } else if (cmd === 'watch') {             // follow events, one compact line per finished turn; --via NAME = only that gateway's requests
-  const via = rest[0] === '--via' ? rest[1] : undefined;
+  const via = rest.includes('--via') ? rest[rest.indexOf('--via') + 1] : undefined, once = rest.includes('--once');
   fs.closeSync(fs.openSync(EVENTS, 'a'));
+  const fmt = e => e.event === 'codex.autoreview' ? `codex auto-review ${e.status}${e.risk ? ` (risk ${e.risk})` : ''} conv=${e.conv}: ${e.what}`
+    : e.event === 'codex.approval.requested' ? `codex approval ${e.approvalId} conv=${e.conv}: ${e.what}${e.reason ? ` (reason: ${e.reason})` : ''}`
+    : `codex done ${e.reqId} conv=${e.conv} status=${e.status}`;
+  if (once) {   // wait for the next event(s) of this gateway, print them, exit. A cursor file means none are missed between runs.
+    const cur = path.join(HOME, `cursor-${(via ?? 'all').replace(/[^\w.-]/g, '_')}`);
+    let off = fs.existsSync(cur) ? Number(fs.readFileSync(cur, 'utf8')) : fs.statSync(EVENTS).size;
+    for (;;) {
+      const size = fs.statSync(EVENTS).size;
+      if (size < off) off = 0;                                   // file was truncated
+      if (size > off) {
+        const buf = Buffer.alloc(size - off); const fd = fs.openSync(EVENTS, 'r'); fs.readSync(fd, buf, 0, buf.length, off); fs.closeSync(fd);
+        const text = buf.toString('utf8'); const end = text.lastIndexOf('\n') + 1;   // only whole lines
+        const out = text.slice(0, end).split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } })
+          .filter(e => e && (!via || e.via === via)).map(fmt);
+        off += Buffer.byteLength(text.slice(0, end)); fs.writeFileSync(cur, String(off));
+        if (out.length) { console.log(out.join('\n')); process.exit(0); }
+      }
+      await new Promise(r => setTimeout(r, 500));
+    }
+  }
   const t = spawn('tail', ['-n0', '-F', EVENTS], { stdio: ['ignore', 'pipe', 'ignore'] });
   readline.createInterface({ input: t.stdout }).on('line', l => {
     let e; try { e = JSON.parse(l); } catch { return; }
     if (via && e.via !== via) return;
-    if (e.event === 'codex.autoreview') console.log(`codex auto-review ${e.status}${e.risk ? ` (risk ${e.risk})` : ''} conv=${e.conv}: ${e.what}`);
-    else if (e.event === 'codex.approval.requested') console.log(`codex approval ${e.approvalId} conv=${e.conv}: ${e.what}${e.reason ? ` (reason: ${e.reason})` : ''}`);
-    else console.log(`codex done ${e.reqId} conv=${e.conv} status=${e.status}`);
+    console.log(fmt(e));
   });
   await new Promise(() => {});
 } else if (cmd === 'media') {             // existing image/video/pdf files mentioned in a finished answer, one absolute path per line

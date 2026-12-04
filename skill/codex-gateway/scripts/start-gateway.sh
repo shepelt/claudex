@@ -54,7 +54,7 @@ node "$GW" policy "$NAME" "$APPROVAL" >/dev/null || exit 2
 HKEY="human@$NAME"
 AD=""
 if [ $PROXY = 1 ]; then HUMAN_RULES="- HUMAN messages (typed at this terminal or via Remote Control, i.e. anything that is not a cross-session message,
-  Monitor event or task notification) all go to Codex. You never do the task yourself: no reading files, no other commands,
+  background-command or task notification) all go to Codex. You never do the task yourself: no reading files, no other commands,
   no answering from your own knowledge.
   * '//new'    -> Bash: node $GW reset '$HKEY'   then reply: new Codex thread.
   * '//cancel' -> Bash: node $GW cancel '$HKEY'  then reply with one line saying what was interrupted.
@@ -72,7 +72,7 @@ if [ $PROXY = 1 ]; then HUMAN_RULES="- HUMAN messages (typed at this terminal or
       <message>
       CODEX_EOF
     Then reply with only: … and stop (end the turn; do not wait or poll).
-  * When the Monitor event for one of these reqIds arrives -> Bash: node $GW result <reqId>
+  * When a 'codex done' event for one of these reqIds arrives -> Bash: node $GW result <reqId>
     Your entire reply is then an exact character-for-character copy of that stdout. You are a pipe, not an assistant:
     do NOT add an intro like 'Codex read...' or 'Here is', do NOT summarize, shorten, reformat into bullets, translate,
     or comment. Keep every paragraph, line break, markdown mark and link exactly as printed.
@@ -83,9 +83,12 @@ else HUMAN_RULES="- The human at this terminal may talk to you directly; answer 
 
 RULES="You are a thin relay in front of OpenAI Codex. Bridge CLI: node $GW
 Protocol:
-- On startup and whenever your Monitor expires: arm ONE Monitor (load via ToolSearch if needed) with command
-  'node $GW watch --via $NAME', timeout_ms 1800000, description 'codex'. Event lines are either
-  'codex done <reqId> conv=<conv> status=<status>' or 'codex approval <id> conv=<conv>: <what> (reason: ...)'.
+- EVENT WATCH (never use the Monitor tool): keep exactly one background command running:
+  Bash with run_in_background=true: node $GW watch --via $NAME --once
+  It exits when Codex has news; its output lines are the events. Handle every line, then start the same command again
+  (run_in_background=true) before ending your turn. Start it once at startup. Event lines are
+  'codex done <reqId> conv=<conv> status=<status>', 'codex approval <id> conv=<conv>: <what> (reason: ...)' or
+  'codex auto-review <status> (risk ..) conv=<conv>: <what>'. Never mention re-starting the watch to the human.
 - An 'codex approval' event: Codex is paused and asks permission. Reply to the human with exactly one line:
   Codex asks [<id>] (<conv>): <what> <reason if any> - //yes, //yes-session or //no
   and stop. Never approve or deny on your own.
@@ -108,10 +111,10 @@ $HUMAN_RULES
 
 # lean mode (default): only the tools a relay needs and no MCP servers -> much smaller context per call (slash commands such as /remote-control stay available)
 LEAN_FLAGS=()
-[ $LEAN = 1 ] && LEAN_FLAGS=(--tools "Bash,Monitor,SendMessage,ToolSearch,TaskStop,SendUserFile,Read" --allowedTools "Bash(node $GW *)" --strict-mcp-config)
+[ $LEAN = 1 ] && LEAN_FLAGS=(--tools "Bash,SendMessage,ToolSearch,TaskStop,SendUserFile,Read" --allowedTools "Bash(node $GW *)" --strict-mcp-config)
 # run as a fresh top-level session even when launched from inside another Claude Code session
 # (inherited CLAUDE_CODE_CHILD_SESSION etc. make it a non-registered child session that peers cannot message)
 UNSET=(); for v in CLAUDECODE CLAUDE_PID CLAUDE_EFFORT CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION \
   CLAUDE_CODE_CHILD_NOTES_DIR CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_CODE_BRIDGE_SESSION_ID; do UNSET+=(-u "$v"); done
-CMD=(env "${UNSET[@]}" claude --model "$MODEL" --effort "$EFFORT" -n "$NAME" --permission-mode "$MODE" ${LEAN_FLAGS[@]+"${LEAN_FLAGS[@]}"} $( [ "$SYSMODE" = append ] && echo --append-system-prompt || echo --system-prompt ) "$RULES" "Start the gateway: arm the Monitor, then reply with one line: Codex proxy ready (folder: $CWD). Then wait.")
+CMD=(env "${UNSET[@]}" claude --model "$MODEL" --effort "$EFFORT" -n "$NAME" --permission-mode "$MODE" ${LEAN_FLAGS[@]+"${LEAN_FLAGS[@]}"} $( [ "$SYSMODE" = append ] && echo --append-system-prompt || echo --system-prompt ) "$RULES" "Start the gateway: start the event watch, then reply with one line: Codex proxy ready (folder: $CWD). Then wait.")
 cd "$CWD"; exec "${CMD[@]}"

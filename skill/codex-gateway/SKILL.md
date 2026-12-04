@@ -28,6 +28,8 @@ Requires `codex login status` → "Logged in using ChatGPT".
 
 1. Arm a Monitor that only shows your own requests (pick a unique NAME, e.g. your session name):
    `node $S/codex-gateway.mjs watch --via <NAME>` (timeout_ms up to 1800000). Each line: `codex done <reqId> conv=… status=…`
+   For long waits, prefer a background Bash with `watch --via <NAME> --once`: it exits on the next event (a cursor file
+   means nothing is missed between runs), so there is no 30-minute Monitor expiry to re-arm.
 2. Submit: `node $S/codex-gateway.mjs ask --via <NAME> --cwd "$PWD" <KEY> "<prompt>"` → returns `{"reqId":…}` immediately.
    `--cwd` makes Codex work in (and only write to) your project. Without it Codex uses the daemon's folder.
    Run several Codex "subagents" in parallel by using different KEYs; one KEY means one persistent thread, with requests run in order.
