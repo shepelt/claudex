@@ -40,7 +40,8 @@ Synchronous shortcut for quick questions: `node $S/codex-gateway.mjs ask --wait 
 
 ## Mode 2: Gateway session (serve other Claude Code sessions)
 
-Quickest: run `claudex --cwd <dir>` in a terminal (or `$S/start-gateway.sh`). It starts a lean Haiku relay session named `codex-gateway`. Manual setup:
+Quickest: run `claudex --cwd <dir>` in a terminal (or `$S/start-gateway.sh`). It starts a lean Haiku session named `codex-gateway`.
+Whatever the human types there, or via /remote-control, is proxied to one persistent Codex thread (`//new` resets it); peer `CODEX:` messages are relayed. Manual setup:
 
 Run in the session that will act as gateway:
 1. Step 0, then arm ONE Monitor on all events: `tail -n0 -F ~/.codex-gateway/events.jsonl` (timeout 1800000; re-arm when it expires).

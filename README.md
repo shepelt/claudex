@@ -15,9 +15,13 @@ npm install -g github:<owner>/<repo>     # or, from a clone: npm link
 claudex setup                        # checks prerequisites, links the skill into ~/.claude/skills
 ```
 It only creates symlinks and has no npm dependencies. Commands:
-- `claudex [--name N] [--model M] [--cwd DIR] [--codex-model M] [--codex-effort E] [--full]`: start the Haiku relay gateway in this terminal (wrap it in tmux or screen yourself)
+- `claudex [--name N] [--cwd DIR] [--codex-model M] [--codex-effort E] [--no-proxy] [--full]`: a Claude Code session in front of Codex,
+  running in this terminal (wrap it in tmux or screen yourself). **Proxy mode is the default**: everything you type, in the terminal or over
+  `/remote-control`, goes to one persistent Codex thread (`human@<name>`) working in the launch folder, and Codex's answer is shown as is.
+  `//new` starts a fresh thread and `//status` shows the bridge. `CODEX:` messages from other Claude sessions are relayed too.
+  `--no-proxy` makes Claude answer you itself.
 - `codex-gateway ask` starts the bridge daemon in the background when it isn't running (verified: two concurrent asks started exactly one daemon), so no manual start or launchd setup is needed.
-- `codex-gateway daemon | ask [--wait] [--model M] [--effort E] [--cwd DIR] <conv> <prompt> | release <conv> | status | stop`: the bridge CLI
+- `codex-gateway daemon | ask [--wait] [--model M] [--effort E] [--cwd DIR] <conv> <prompt> | result <reqId> | reset <conv> | release <conv> | status | stop`: the bridge CLI
 - `claudex unsetup && npm uninstall -g claudex`: remove
 
 Tested on: macOS (arm64), Claude Code 2.1.336, codex-cli 0.174.0. The Codex app-server protocol is marked experimental and may change.
@@ -166,6 +170,18 @@ Measured with Haiku 5.5 as the gateway (A and B sent at the same moment, then on
 - Gateway cost: 8 Haiku calls in total for startup plus 2 relayed requests: 1.5k output, 36k cache-write, 432k cache-read.
   Its context was ~60k from the start, almost all of it the tool, MCP and skill definitions this machine loads into every session.
   `--tools`/`--allowedTools` and fewer MCP servers would shrink it.
+
+## Proxy mode (verified)
+
+Started in a test folder, then typed into the session:
+1. "Create notes.txt … tell me the folder and list files" → Codex created `notes.txt` in the launch folder; the answer was shown as is
+   (Haiku ran only the bridge's `ask` and `result`).
+2. "What file did you create a moment ago?" → "I created notes.txt." (same thread)
+3. `//new`, then "What file did you create earlier?" → "NONE" (fresh thread)
+4. Meanwhile Claude A sent `CODEX: Reply with exactly PEER-OK` → it got `CODEX-REPLY [...]: PEER-OK`.
+
+Caveat: Claude is told never to do the work itself, but in auto mode its Bash isn't technically limited to the bridge
+(`--allowedTools` only pre-approves commands). In an earlier non-proxy run, Haiku answered a file question itself with `cat`.
 
 ## Choosing the Codex model
 

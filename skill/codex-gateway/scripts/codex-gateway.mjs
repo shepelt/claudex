@@ -7,6 +7,8 @@
 //   ask --model M --effort E ...   per-request Codex model / reasoning effort (sticks to that thread)
 //   ask --cwd DIR ...       working dir (and sandbox write root) for that thread; default: the daemon's GW_CWD
 // Defaults for new threads: GW_CODEX_MODEL, GW_CODEX_EFFORT env vars of the daemon (else Codex's own default)
+//   result <reqId>         print the full answer of a finished request
+//   reset <conv>           forget the conversation's thread (next ask starts fresh)
 //   release <conv>         unload the thread so a human can open it with `codex resume <threadId>`
 //   status                 show conversations / threads / busy state
 //   stop                   stop the daemon
@@ -75,12 +77,19 @@ if (cmd === 'ask') {
   const r = await client({ op: 'ask', conv, prompt, wait, model, effort, cwd }, { autostart: true });
   console.log(JSON.stringify(r.result));
   process.exit(r.result?.error ? 1 : 0);
+} else if (cmd === 'result') {            // print the full Codex answer of a finished request (from events.jsonl)
+  const id = rest[0]; const lines = fs.existsSync(EVENTS) ? fs.readFileSync(EVENTS, 'utf8').trim().split('\n').reverse() : [];
+  const ev = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).find(e => e?.reqId === id);
+  if (!ev) { console.error(`codex-gateway: no finished request ${id}`); process.exit(1); }
+  console.log(ev.status === 'completed' ? ev.text : `[${ev.status}] ${ev.error ?? ev.text ?? ''}`); process.exit(0);
+} else if (cmd === 'reset') {             // forget a conversation's thread; the next ask starts a fresh Codex thread
+  const r = await client({ op: 'reset', conv: rest[0] }); console.log(JSON.stringify(r.result)); process.exit(0);
 } else if (cmd === 'release') {           // hand a conversation's Codex thread to a human (codex resume <threadId>)
   const r = await client({ op: 'release', conv: rest[0] }); console.log(JSON.stringify(r.result)); process.exit(0);
 } else if (cmd === 'status' || cmd === 'stop') {
   const r = await client({ op: cmd }); console.log(JSON.stringify(r.result, null, 2)); process.exit(0);
 } else if (cmd !== 'daemon') {
-  console.error('usage: codex-gateway daemon | ask [--wait] [--model M] [--effort E] [--cwd DIR] <conv> <prompt> | release <conv> | status | stop'); process.exit(2);
+  console.error('usage: codex-gateway daemon | ask [--wait] [--model M] [--effort E] [--cwd DIR] <conv> <prompt> | result <reqId> | reset <conv> | release <conv> | status | stop'); process.exit(2);
 }
 
 // ---------------- daemon ----------------
@@ -157,6 +166,13 @@ net.createServer(sock => {
   readline.createInterface({ input: sock }).on('line', line => {
     const m = JSON.parse(line); const reply = result => sock.end(JSON.stringify({ final: true, result }) + '\n');
     if (m.op === 'status') return reply({ cwd: CWD, defaults: { model: DEF_MODEL ?? '(codex default)', effort: DEF_EFFORT ?? '(codex default)' }, threads, busy: [...byThread.values()].map(j => ({ conv: j.conv, reqId: j.reqId, sec: (Date.now() - j.t0) / 1000 })), queued: Object.fromEntries([...queues].map(([k, v]) => [k, Math.max(0, v.length - 1)])) });
+    if (m.op === 'reset') {
+      const tid = threads[m.conv]; if (!tid) return reply({ conv: m.conv, reset: false, note: 'no thread' });
+      if (byThread.has(tid)) return reply({ error: 'turn in progress' });
+      delete threads[m.conv]; fs.writeFileSync(THREADS, JSON.stringify(threads, null, 2));
+      if (loaded.has(tid)) { loaded.delete(tid); rpc('thread/unsubscribe', { threadId: tid }).catch(() => {}); }
+      return reply({ conv: m.conv, reset: true, previousThreadId: tid });
+    }
     if (m.op === 'release') {
       const tid = threads[m.conv]; if (!tid) return reply({ error: 'unknown conv' });
       if (byThread.has(tid)) return reply({ error: 'turn in progress' });
