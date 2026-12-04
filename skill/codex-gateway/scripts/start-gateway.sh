@@ -12,8 +12,14 @@ DIR="$(dirname "$SELF")"; GW="$DIR/codex-gateway.mjs"; SKILL_DIR="$(dirname "$DI
 if [ "${1:-}" = setup ]; then
   mkdir -p "$(dirname "$SKILL_DST")"
   if [ -e "$SKILL_DST" ] && [ ! -L "$SKILL_DST" ]; then echo "$SKILL_DST exists and is not a symlink; move it away first" >&2; exit 1; fi
-  ln -sfn "$SKILL_DIR" "$SKILL_DST"; echo "skill linked: $SKILL_DST -> $SKILL_DIR"
-  codex login status 2>&1 | grep -q ChatGPT || echo "note: run 'codex login' (ChatGPT account) before use"
+  ok() { printf '  ok   %s\n' "$*"; }; warn() { printf '  WARN %s\n' "$*"; }
+  ok "node $(node --version)"
+  if command -v codex >/dev/null; then ok "$(codex --version)"
+    codex login status 2>&1 | grep -q ChatGPT && ok "codex logged in with ChatGPT" || warn "run 'codex login' with your ChatGPT account"
+  else warn "codex CLI not found (brew install codex  or  npm i -g @openai/codex)"; fi
+  command -v claude >/dev/null && ok "claude $(command claude --version 2>/dev/null | head -1)" || warn "Claude Code CLI not found"
+  command -v tmux >/dev/null && ok "$(tmux -V)" || warn "tmux not found (only needed for --tmux and the tmux method)"
+  ln -sfn "$SKILL_DIR" "$SKILL_DST"; ok "skill linked: $SKILL_DST -> $SKILL_DIR"
   exit 0
 elif [ "${1:-}" = unsetup ]; then [ -L "$SKILL_DST" ] && rm "$SKILL_DST" && echo "removed $SKILL_DST"; exit 0
 elif [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then sed -n '2,7p' "$SELF"; exit 0; fi

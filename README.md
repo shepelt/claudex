@@ -10,22 +10,14 @@ timestamps (`~/.claude/projects/*/*.jsonl`), the gateway event log, and `time.ti
 Requirements: macOS or Linux, Node ≥ 18, [Codex CLI](https://github.com/openai/codex) logged in with a ChatGPT account (`codex login`),
 Claude Code (cross-session messaging + Monitor), and optionally tmux.
 
-**npm (from GitHub, no clone needed):**
 ```bash
-npm install -g github:<owner>/<repo>
-claudecodex setup          # links the codex-gateway skill into ~/.claude/skills
+npm install -g github:<owner>/<repo>     # or, from a clone: npm link
+claudecodex setup                        # checks prerequisites, links the skill into ~/.claude/skills
 ```
-
-**or from a clone:**
-```bash
-./install.sh               # checks prerequisites, links the skill and ~/.local/bin/claudecodex
-```
-
-Both create symlinks only, and there are no npm dependencies. Commands:
+It only creates symlinks and has no npm dependencies. Commands:
 - `claudecodex [--tmux] [--name N] [--model M] [--cwd DIR]`: start the Haiku relay gateway session
-- `codex-gateway daemon | ask [--wait] <conv> <prompt> | release <conv> | status | stop`: the bridge CLI (npm install only;
-  otherwise `node ~/.claude/skills/codex-gateway/scripts/codex-gateway.mjs`)
-- `claudecodex unsetup` / `./install.sh --uninstall`
+- `codex-gateway daemon | ask [--wait] <conv> <prompt> | release <conv> | status | stop`: the bridge CLI
+- `claudecodex unsetup && npm uninstall -g claudecodex`: remove
 
 Tested on: macOS (arm64), Claude Code 2.1.336, codex-cli 0.174.0. The Codex app-server protocol is marked experimental and may change.
 For the tmux method, create `<workdir>/.codex/hooks.json` as shown in SKILL.md and trust it once in the Codex TUI.
@@ -39,7 +31,6 @@ For the tmux method, create `<workdir>/.codex/hooks.json` as shown in SKILL.md a
 | `skill/codex-gateway/scripts/start-gateway.sh` | `claudecodex`: launches the Haiku relay session |
 | `skill/codex-gateway/scripts/tmux-ask.sh` | Method A: send-keys + block on the Codex Stop-hook event |
 | `skill/codex-gateway/scripts/codex-stop-hook.sh` | Codex Stop hook → JSONL event (Method A) |
-| `install.sh` | Installer (symlinks) |
 | `experiments/` | App-server smoke test, proxy probe, rate-limit reader, legacy notify hook |
 | `workspace/` (ignored) | Codex test workspace; `workspace/.codex/hooks.json` is the Method A hook config |
 | `schema/` (ignored) | Regenerate with `codex app-server generate-json-schema --out schema` |

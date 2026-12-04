@@ -7,7 +7,7 @@
     "claudecodex": "skill/codex-gateway/scripts/start-gateway.sh",
     "codex-gateway": "skill/codex-gateway/scripts/codex-gateway.mjs"
   },
-  "files": ["skill/", "install.sh", "README.md"],
+  "files": ["skill/", "README.md"],
   "engines": { "node": ">=18" },
   "os": ["darwin", "linux"]
 }
