@@ -179,3 +179,7 @@ Measured with Haiku 5.5 as the gateway (A and B sent at the same moment, then on
 **Via a gateway session:** run the gateway session with the skill in "Gateway mode". Clients
 `SendMessage(to="<gateway name>", message="CODEX: <prompt>")` and go idle. Replies come back as `CODEX-REPLY [reqId]: …`.
 Both sessions must be in the same permission mode.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

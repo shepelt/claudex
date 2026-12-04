@@ -2,12 +2,22 @@
   "name": "claudecodex",
   "version": "0.1.0",
   "description": "Use OpenAI Codex (ChatGPT login) from Claude Code sessions: app-server bridge, Claude Code skill, and a lightweight relay gateway",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "claudecodex": "skill/codex-gateway/scripts/start-gateway.sh",
     "codex-gateway": "skill/codex-gateway/scripts/codex-gateway.mjs"
   },
-  "files": ["skill/", "README.md"],
-  "engines": { "node": ">=18" },
-  "os": ["darwin", "linux"]
+  "files": [
+    "skill/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ]
 }
