@@ -31,7 +31,7 @@ function client(msg) {
     let buf = '';
     s.on('connect', () => s.write(JSON.stringify(msg) + '\n'));
     s.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); const m = JSON.parse(line); if (m.final) { s.end(); res(m); } else process.stdout.write(JSON.stringify(m) + '\n'); } });
-    s.on('error', e => { console.error(`codex-gateway: daemon not running (${SOCK}). Start it with: codex-gateway daemon  (or run claudecodex)`); process.exit(1); });
+    s.on('error', e => { console.error(`codex-gateway: daemon not running (${SOCK}). Start it with: codex-gateway daemon  (or run claudex)`); process.exit(1); });
   });
 }
 

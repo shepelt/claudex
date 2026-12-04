@@ -1,4 +1,4 @@
-# PoC: Claude Code as a cross-provider agent gateway (Codex)
+# claudex: Claude Code ↔ OpenAI Codex gateway
 
 Date: 2026-12-04 · macOS arm64 · Claude Code 2.1.336 · codex-cli 0.174.0 (auth: **ChatGPT login**, no API key) · tmux 3.6a · node (Homebrew)
 
@@ -12,12 +12,12 @@ Claude Code (cross-session messaging + Monitor), and optionally tmux.
 
 ```bash
 npm install -g github:<owner>/<repo>     # or, from a clone: npm link
-claudecodex setup                        # checks prerequisites, links the skill into ~/.claude/skills
+claudex setup                        # checks prerequisites, links the skill into ~/.claude/skills
 ```
 It only creates symlinks and has no npm dependencies. Commands:
-- `claudecodex [--tmux] [--name N] [--model M] [--cwd DIR]`: start the Haiku relay gateway session
+- `claudex [--tmux] [--name N] [--model M] [--cwd DIR]`: start the Haiku relay gateway session
 - `codex-gateway daemon | ask [--wait] <conv> <prompt> | release <conv> | status | stop`: the bridge CLI
-- `claudecodex unsetup && npm uninstall -g claudecodex`: remove
+- `claudex unsetup && npm uninstall -g claudex`: remove
 
 Tested on: macOS (arm64), Claude Code 2.1.336, codex-cli 0.174.0. The Codex app-server protocol is marked experimental and may change.
 For the tmux method, create `<workdir>/.codex/hooks.json` as shown in SKILL.md and trust it once in the Codex TUI.
@@ -28,7 +28,7 @@ For the tmux method, create `<workdir>/.codex/hooks.json` as shown in SKILL.md a
 |---|---|
 | `skill/codex-gateway/SKILL.md` | The Claude Code skill (direct mode, gateway mode, client mode, tmux method) |
 | `skill/codex-gateway/scripts/codex-gateway.mjs` | ~130-line daemon: one `codex app-server`, unix socket, conv→thread map, per-conv queue, JSONL events |
-| `skill/codex-gateway/scripts/start-gateway.sh` | `claudecodex`: launches the Haiku relay session |
+| `skill/codex-gateway/scripts/start-gateway.sh` | `claudex`: launches the Haiku relay session |
 | `skill/codex-gateway/scripts/tmux-ask.sh` | Method A: send-keys + block on the Codex Stop-hook event |
 | `skill/codex-gateway/scripts/codex-stop-hook.sh` | Codex Stop hook → JSONL event (Method A) |
 | `experiments/` | App-server smoke test, proxy probe, rate-limit reader, legacy notify hook |
@@ -151,7 +151,7 @@ Not verified:
 
 ## One-command gateway launcher (Haiku)
 
-`claudecodex [--tmux] [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]`
+`claudex [--tmux] [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]`
 starts the bridge daemon if needed, then a Claude Code session with the relay rules in `--append-system-prompt`
 (they survive `/clear`) and a first message that arms the Monitor. Without `--tmux` it runs in the current terminal.
 

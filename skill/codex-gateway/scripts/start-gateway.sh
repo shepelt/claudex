@@ -1,14 +1,14 @@
 #!/bin/bash
 # Launch a lightweight Claude Code session that relays CODEX: requests from other sessions to the Codex bridge.
-# usage: claudecodex [--tmux] [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]
+# usage: claudex [--tmux] [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]
 #   --tmux   run detached in a tmux session of the same name (attach: tmux attach -t <name>)
 #   --cwd    working directory for Codex threads (only used if the bridge daemon is not already running)
-#   claudecodex setup | unsetup   link/unlink the codex-gateway skill into ~/.claude/skills
+#   claudex setup | unsetup   link/unlink the codex-gateway skill into ~/.claude/skills
 set -euo pipefail
 SELF="$(node -e 'console.log(require("fs").realpathSync(process.argv[1]))' "$0")"   # follow symlinks (~/.local/bin, npm bin)
 DIR="$(dirname "$SELF")"; GW="$DIR/codex-gateway.mjs"; SKILL_DIR="$(dirname "$DIR")"; SKILL_DST="$HOME/.claude/skills/codex-gateway"
 
-# claudecodex setup | unsetup : link/unlink the Claude Code skill (needed after `npm i -g`)
+# claudex setup | unsetup : link/unlink the Claude Code skill (needed after `npm i -g`)
 if [ "${1:-}" = setup ]; then
   mkdir -p "$(dirname "$SKILL_DST")"
   if [ -e "$SKILL_DST" ] && [ ! -L "$SKILL_DST" ]; then echo "$SKILL_DST exists and is not a symlink; move it away first" >&2; exit 1; fi
