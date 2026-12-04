@@ -1,0 +1,140 @@
+#!/usr/bin/env node
+// Minimal Codex gateway: one `codex app-server` (JSON-RPC over stdio) shared by many conversations.
+//   daemon                 start the bridge (spawns codex app-server, listens on a unix socket)
+//   ask <conv> <prompt>    submit a turn asynchronously; prints {"reqId":...} and exits at once
+//   ask --wait <conv> <p>  same, but block until the turn completes and print the answer
+//   release <conv>         unload the thread so a human can open it with `codex resume <threadId>`
+//   status                 show conversations / threads / busy state
+//   stop                   stop the daemon
+// Every finished turn is appended as ONE JSON line to $GW_HOME/events.jsonl, so an idle
+// Claude Code session can be woken by `Monitor: tail -n0 -F events.jsonl` (no LLM polling).
+import { spawn } from 'node:child_process';
+import net from 'node:net';
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import os from 'node:os';
+
+const HOME = process.env.GW_HOME || path.join(os.homedir(), '.codex-gateway');
+const SOCK = path.join(HOME, 'gw.sock');
+const EVENTS = path.join(HOME, 'events.jsonl');
+const THREADS = path.join(HOME, 'threads.json');
+const CWD = process.env.GW_CWD || process.cwd();
+fs.mkdirSync(HOME, { recursive: true });
+
+const [cmd, ...rest] = process.argv.slice(2);
+
+function client(msg) {
+  return new Promise((res, rej) => {
+    const s = net.connect(SOCK);
+    let buf = '';
+    s.on('connect', () => s.write(JSON.stringify(msg) + '\n'));
+    s.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); const m = JSON.parse(line); if (m.final) { s.end(); res(m); } else process.stdout.write(JSON.stringify(m) + '\n'); } });
+    s.on('error', e => rej(new Error(`gateway not running (${SOCK}): ${e.message}`)));
+  });
+}
+
+if (cmd === 'ask') {
+  const wait = rest[0] === '--wait'; if (wait) rest.shift();
+  const [conv, ...words] = rest;
+  const prompt = words.join(' ') || fs.readFileSync(0, 'utf8');
+  const r = await client({ op: 'ask', conv, prompt, wait });
+  console.log(JSON.stringify(r.result));
+  process.exit(r.result?.error ? 1 : 0);
+} else if (cmd === 'release') {           // hand a conversation's Codex thread to a human (codex resume <threadId>)
+  const r = await client({ op: 'release', conv: rest[0] }); console.log(JSON.stringify(r.result)); process.exit(0);
+} else if (cmd === 'status' || cmd === 'stop') {
+  const r = await client({ op: cmd }); console.log(JSON.stringify(r.result, null, 2)); process.exit(0);
+} else if (cmd !== 'daemon') {
+  console.error('usage: codex-gateway.mjs daemon | ask [--wait] <conv> <prompt> | status | stop'); process.exit(2);
+}
+
+// ---------------- daemon ----------------
+const log = (...a) => console.error(new Date().toISOString(), ...a);
+const app = spawn('codex', ['app-server'], { stdio: ['pipe', 'pipe', 'inherit'] });
+app.on('exit', c => { log('app-server exited', c); process.exit(1); });
+let rid = 0; const pending = new Map();
+const rpc = (method, params) => new Promise((res, rej) => { const id = ++rid; pending.set(id, { res, rej }); app.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+
+const threads = fs.existsSync(THREADS) ? JSON.parse(fs.readFileSync(THREADS, 'utf8')) : {}; // conv -> threadId
+const loaded = new Set();            // threadIds live in this app-server process
+const byThread = new Map();          // threadId -> {conv, reqId, t0, text, waiters, prompt}
+const queues = new Map();            // conv -> [jobs] (one turn at a time per conversation)
+const usage = new Map();             // threadId -> last tokenUsage
+let seq = 0;
+
+readline.createInterface({ input: app.stdout }).on('line', line => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.id != null && !m.method) { const p = pending.get(m.id); pending.delete(m.id); return m.error ? p?.rej(new Error(JSON.stringify(m.error))) : p?.res(m.result); }
+  if (m.id != null && m.method) { // server->client request (approvals etc.). We run with approvalPolicy=never; decline anything else.
+    log('server request', m.method); app.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { decision: 'decline' } }) + '\n'); return;
+  }
+  const p = m.params || {};
+  if (m.method === 'thread/tokenUsage/updated') usage.set(p.threadId, p.tokenUsage);
+  if (m.method === 'item/completed' && p.item?.type === 'agentMessage') { const j = byThread.get(p.threadId); if (j) j.text = p.item.text; }
+  if (m.method === 'turn/completed') finish(p.threadId, p.turn);
+});
+
+function finish(threadId, turn) {
+  const j = byThread.get(threadId); if (!j) return;
+  byThread.delete(threadId);
+  const u = usage.get(threadId);
+  const ev = { event: 'codex.turn.completed', reqId: j.reqId, conv: j.conv, threadId, status: turn.status,
+    ms: Date.now() - j.t0, tokens: u?.last ?? u, text: j.text ?? '', error: turn.error ?? undefined, ts: new Date().toISOString() };
+  fs.appendFileSync(EVENTS, JSON.stringify(ev) + '\n');      // <- the wake-up signal
+  j.waiters.forEach(w => w(ev));
+  const q = queues.get(j.conv); q.shift(); if (q.length) run(q[0]);
+}
+
+async function threadFor(conv) {
+  let tid = threads[conv];
+  if (tid && !loaded.has(tid)) {
+    try { await rpc('thread/resume', { threadId: tid }); loaded.add(tid); log('resumed', conv, tid); }
+    catch (e) { // never silently fork a conversation: surface the conflict (e.g. thread open in the Codex TUI / shared daemon)
+      if (/active writer/.test(e.message)) throw new Error(`thread ${tid} is open in another Codex client (TUI/app). Close it there, or wait for it to unload, then retry.`);
+      log('resume failed, new thread', conv, e.message); tid = null; }
+  }
+  if (!tid) {
+    const r = await rpc('thread/start', { cwd: CWD, approvalPolicy: 'never', sandbox: 'workspace-write' });
+    tid = r.thread.id; threads[conv] = tid; loaded.add(tid);
+    fs.writeFileSync(THREADS, JSON.stringify(threads, null, 2));
+  }
+  return tid;
+}
+
+async function run(job) {
+  try {
+    const tid = await threadFor(job.conv);
+    job.t0 = Date.now(); byThread.set(tid, job);
+    await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }] });
+  } catch (e) {
+    const ev = { event: 'codex.turn.completed', reqId: job.reqId, conv: job.conv, status: 'failed', error: e.message, ts: new Date().toISOString() };
+    fs.appendFileSync(EVENTS, JSON.stringify(ev) + '\n'); job.waiters.forEach(w => w(ev));
+    const q = queues.get(job.conv); q.shift(); if (q.length) run(q[0]);
+  }
+}
+
+await rpc('initialize', { clientInfo: { name: 'claude-codex-gateway', version: '0.1' } });
+app.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} }) + '\n');
+
+try { fs.unlinkSync(SOCK); } catch {}
+net.createServer(sock => {
+  readline.createInterface({ input: sock }).on('line', line => {
+    const m = JSON.parse(line); const reply = result => sock.end(JSON.stringify({ final: true, result }) + '\n');
+    if (m.op === 'status') return reply({ cwd: CWD, threads, busy: [...byThread.values()].map(j => ({ conv: j.conv, reqId: j.reqId, sec: (Date.now() - j.t0) / 1000 })), queued: Object.fromEntries([...queues].map(([k, v]) => [k, Math.max(0, v.length - 1)])) });
+    if (m.op === 'release') {
+      const tid = threads[m.conv]; if (!tid) return reply({ error: 'unknown conv' });
+      if (byThread.has(tid)) return reply({ error: 'turn in progress' });
+      return rpc('thread/unsubscribe', { threadId: tid }).then(r => { loaded.delete(tid); reply({ threadId: tid, ...r, hint: `codex resume ${tid}` }); }, e => reply({ error: e.message }));
+    }
+    if (m.op === 'stop') { reply({ stopping: true }); setTimeout(() => { app.kill(); process.exit(0); }, 100); return; }
+    if (m.op === 'ask') {
+      if (!m.conv || !m.prompt) return reply({ error: 'conv and prompt required' });
+      const job = { conv: m.conv, prompt: m.prompt, reqId: `r${Date.now().toString(36)}${(++seq).toString(36)}`, waiters: [] };
+      if (m.wait) job.waiters.push(ev => reply(ev));
+      const q = queues.get(m.conv) || []; queues.set(m.conv, q); q.push(job);
+      if (q.length === 1) run(job);
+      if (!m.wait) reply({ reqId: job.reqId, conv: m.conv, queuedBehind: q.length - 1 });
+    }
+  });
+}).listen(SOCK, () => log('gateway listening', SOCK, 'cwd', CWD, 'events', EVENTS));

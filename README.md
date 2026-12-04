@@ -1,0 +1,174 @@
+# PoC: Claude Code as a cross-provider agent gateway (Codex)
+
+Date: 2026-12-04 · macOS arm64 · Claude Code 2.1.336 · codex-cli 0.174.0 (auth: **ChatGPT login**, no API key) · tmux 3.6a · node (Homebrew)
+
+Everything below was measured by running real processes. Timing comes from Claude Code transcript
+timestamps (`~/.claude/projects/*/*.jsonl`), the gateway event log, and `time.time()` calls in each session.
+
+## Install
+
+```bash
+./install.sh            # checks node/codex/tmux/claude, links the skill and `claudecodex`
+./install.sh --uninstall
+```
+No package manager is needed: the scripts use only Node built-ins. The install creates symlinks into this repo
+(`~/.claude/skills/codex-gateway` → `skill/codex-gateway`, `~/.local/bin/claudecodex` → `start-gateway.sh`), so repo edits apply immediately.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `skill/codex-gateway/SKILL.md` | The Claude Code skill (direct mode, gateway mode, client mode, tmux method) |
+| `skill/codex-gateway/scripts/codex-gateway.mjs` | ~130-line daemon: one `codex app-server`, unix socket, conv→thread map, per-conv queue, JSONL events |
+| `skill/codex-gateway/scripts/start-gateway.sh` | `claudecodex`: launches the Haiku relay session |
+| `skill/codex-gateway/scripts/tmux-ask.sh` | Method A: send-keys + block on the Codex Stop-hook event |
+| `skill/codex-gateway/scripts/codex-stop-hook.sh` | Codex Stop hook → JSONL event (Method A) |
+| `install.sh` | Installer (symlinks) |
+| `experiments/` | App-server smoke test, proxy probe, rate-limit reader, legacy notify hook |
+| `workspace/` (ignored) | Codex test workspace; `workspace/.codex/hooks.json` is the Method A hook config |
+| `schema/` (ignored) | Regenerate with `codex app-server generate-json-schema --out schema` |
+
+## Architecture
+
+```
+Claude A ──SendMessage "CODEX: …"──▶ Gateway Claude ──ask (unix sock, returns at once)──▶ codex-gateway daemon
+   ▲  (idle)                           (ends turn, idle)                                    │ JSON-RPC stdio
+   │                                         ▲                                              ▼
+   │                                         │ Monitor: tail -F events.jsonl          codex app-server
+   └──SendMessage "CODEX-REPLY…"──── Gateway Claude ◀── turn/completed → events.jsonl ◀──┘
+```
+Direct mode removes the gateway Claude: Claude A calls `ask` itself and arms its own filtered Monitor.
+
+## What works (verified)
+
+| Test | Result |
+|---|---|
+| Codex install/auth | Already installed; `codex login status` → "Logged in using ChatGPT". No API key used. |
+| **Method B: App Server** | `initialize` → `initialized` → `thread/start` → `turn/start`; reads `item/completed` (agentMessage) + `turn/completed`. Works. |
+| Multi-turn, same Codex thread | Yes. "17*23" → `391`; follow-up "divide your previous answer by 17" → `23`. Threads persist in `~/.codex-gateway/threads.json` (`thread/resume` on daemon restart). |
+| **Method A: tmux** | Works with a Codex `Stop` hook as the completion signal (payload includes `last_assistant_message`). Multi-turn: "remember 7341" → `7341`. |
+| Simple ping-pong A→Gateway→Codex→Gateway→A | Yes. |
+| Async delegation, gateway idle while Codex works | Yes. Gateway ends its turn after `ask`; the Monitor event wakes it. |
+| Idle wake-up of Claude A | Yes. An idle interactive session wakes when a cross-session message arrives. |
+| Bidirectional | Yes. Gateway sent a query to idle Claude A unprompted; A woke and replied. |
+| Concurrent requests (Claude A + Claude B) | Yes. Two Codex turns overlapped in separate threads (A 8.3 s, B 7.1 s); both files created correctly (`workspace/a/primes.py`, `workspace/b/wc.py`). |
+| Direct mode (no gateway LLM) | Yes. Claude B: ask + own Monitor → woke on its event, 3.70 s round trip. |
+| Skill | `~/.claude/skills/codex-gateway` was picked up live by running sessions. |
+
+## What does not work / caveats
+
+1. **Cross-session messages between sessions in different permission modes are held for manual approval.** The first
+   request (Claude A in `auto` → gateway in a different mode) sat ~5 min until the user approved it. After both were set to `auto`,
+   delivery was automatic. Fully unattended operation requires matching modes.
+2. **Codex TUI + `-c key=value` hangs** (0.174.0): any `-c` override forces "embedded mode" (warning: *"Running without the
+   shared background server…"*) and turns stayed "Working" for 2+ min with no answer. Without `-c`, the same prompt answered in 2 s.
+   So Method A cannot inject `notify=[…]` via `-c`. It uses a project `.codex/hooks.json` `Stop` hook instead.
+3. The Codex hook runs **inside Codex's shared background daemon**, not the tmux process, so it does not inherit tmux env vars.
+   It must write to a fixed path.
+4. First launch in a folder needs **two one-time TUI confirmations**: trust the folder, then trust the new hook. Hooks don't run until trusted.
+5. tmux: text and `Enter` must be sent separately (`send-keys -l "…"`, short pause, `send-keys Enter`). Otherwise the TUI's
+   paste-burst handling keeps the newline in the input box and the prompt is never submitted.
+6. Codex runs a hidden title-generation turn. The legacy `notify` hook fired for it (`input-messages` = title prompt), so notify
+   needs filtering. The `Stop` hook only fired for the real turn.
+7. Monitor watches expire after at most 30 min. A long-lived gateway must re-arm (one small LLM turn per 30 min of idle time).
+8. Only the model can call `SendMessage`; there is no CLI/script entry point, so the return hop in gateway mode needs a short LLM turn.
+   (Direct mode avoids this.)
+9. One daemon = one `GW_CWD` for all threads (deliberately minimal).
+
+## Latency (measured)
+
+Transport hop, SendMessage tool call → receiver transcript entry (receiver idle): **42–60 ms**. If the receiver is mid-turn,
+the message waits until that turn ends (observed 0.9 s).
+
+| Segment | Measured |
+|---|---|
+| Codex turn, trivial prompt (App Server) | 1.1–3.4 s (first turn of a new thread ~2.4–3.4 s) |
+| Codex turn, create+run a small script | 7.1–8.3 s |
+| Codex turn, tmux method (Stop-hook event) | 1.5–2.0 s |
+| `turn/completed` → events.jsonl → Monitor notification injected into gateway | **0.23–0.4 s** (1.3 s when the gateway was busy) |
+| Gateway wake → its `SendMessage` issued (one LLM call) | ~1.6–2.0 s |
+| Idle Claude A: message arrival → first action | ~1.4–1.6 s |
+| **End-to-end via gateway, trivial** (A's T0 before sending → A's T1 after reply) | **8.8 s** |
+| End-to-end via gateway, small coding task (A and B concurrent) | 15.8 s / 16.3 s |
+| **End-to-end direct mode** (B: ask + own Monitor) | **3.7 s** (Codex 1.5 s) |
+
+The gateway Claude adds about 5 s per request (one LLM call to accept the request, one to relay the reply, plus wake-up overhead).
+
+## Extra LLM inference / tokens (from transcripts)
+
+Per request in **gateway mode**, the gateway Claude makes about 4 API calls:
+`[recv msg → Bash ask] + [short ack text]` and `[Monitor event → SendMessage] + [short ack text]`.
+Measured per call: output 30–260 tokens, cache-write 250–600 tokens, plus a cache read of the whole gateway context.
+That was ~95–107k tokens here because this gateway session also ran the experiment; a dedicated fresh gateway would be ~25–45k.
+Total ≈ **400–600 output + ~1.5k cache-write + 4× context cache-read** per request.
+
+Claude A per request: ~3 calls to send (time/Bash, SendMessage, ack) + ~2 calls on wake. Its context was 43–48k cached.
+
+Codex side (ChatGPT subscription, from `thread/tokenUsage/updated` `last`): ~16.8k input per turn (mostly cached, 13.7–17k),
+5–33 output tokens for these prompts.
+
+Idle cost: **zero tokens while waiting**. Wake-ups are pushed (Monitor / cross-session delivery). The bridge uses no LLM polling.
+The only background cost is the Monitor re-arm every ≤30 min.
+
+## tmux vs App Server
+
+| | tmux + TUI | App Server (JSON-RPC) |
+|---|---|---|
+| Completion detection | Needs a Codex Stop hook (trusted once) or screen scraping | Native `turn/completed` notification |
+| Output capture | Hook `last_assistant_message`, or `capture-pane` (ANSI/TUI noise) | Structured `item/completed` (agentMessage, commands, file changes) |
+| Multi-turn | Yes (one TUI = one thread) | Yes, many threads in one process |
+| Concurrency | One TUI per conversation; serial within a pane | Many threads concurrently in one process (verified) |
+| Token usage / errors | Not exposed | `thread/tokenUsage/updated`, `turn.error` |
+| Fragility | Paste-burst/Enter quirk, `-c` hang, trust prompts, TUI layout changes | Protocol marked "[experimental]"; schema generated from the binary |
+| Human observability | Can `tmux attach` and watch/intervene | Headless (thread visible later via `codex resume`) |
+| Verdict | Good for watching/debugging | **Use for the gateway** |
+
+## Talking to a gateway Codex thread directly (human access)
+
+Verified:
+- **Watch / take over in the Codex TUI:** `codex resume <threadId>` (ids are in `~/.codex-gateway/threads.json` or `codex-gateway.mjs status`).
+  The full history is visible. While the gateway daemon has the thread loaded, the TUI shows *"This conversation is open in another app"*
+  and is read-only. Options there: `f` fork (your own branch) or `r` retry. After `codex-gateway.mjs release <conv>` (or a daemon restart),
+  `r` takes over and you can chat in the same thread. Tested: the human asked "count of the last numbers", Codex answered `15` from gateway context.
+- **Handing back does not work automatically:** after a TUI takeover, Codex's shared background daemon (which the TUI uses) keeps the write lock
+  after the TUI exits (`thread-store conflict: … already has an active writer`). The gateway now returns this as an error instead of silently
+  starting a new thread (the first version did that and lost context). The workaround is to release/restart the shared daemon
+  (`codex app-server daemon restart`, which interrupts other TUI work) or keep using a fork.
+- `codex agents` (Agent Command Center) and the Codex desktop app (`codex app`) browse sessions from the same store. Not tested here.
+
+Not verified:
+- Pointing the bridge at the shared daemon (`codex app-server proxy`, socket `~/.codex/app-server-control/app-server-control.sock`)
+  would let the gateway and the TUI share one live server with no lock handoff. Plain newline JSON-RPC got no response
+  (probably WebSocket framing), so it was not pursued.
+- `codex remote-control start|pair` (experimental) enables remote control of the daemon, presumably from ChatGPT web or mobile. Not tested.
+
+## One-command gateway launcher (Haiku)
+
+`claudecodex [--tmux] [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]`
+starts the bridge daemon if needed, then a Claude Code session with the relay rules in `--append-system-prompt`
+(they survive `/clear`) and a first message that arms the Monitor. Without `--tmux` it runs in the current terminal.
+
+Measured with Haiku 5.5 as the gateway (A and B sent at the same moment, then one follow-up):
+- Concurrent: both got `97` back; round trips 14.9 s / 15.1 s. The gateway handled both messages and both events in one burst.
+- Multi-turn follow-up "add 1" → `98`, 9.4 s (Opus gateway earlier: 8.8 s). Haiku was not faster end to end: it took extra
+  "thinking" calls, and most of the time goes to the clients' own turns and wake-ups.
+- Gateway cost: 8 Haiku calls in total for startup plus 2 relayed requests: 1.5k output, 36k cache-write, 432k cache-read.
+  Its context was ~60k from the start, almost all of it the tool, MCP and skill definitions this machine loads into every session.
+  `--tools`/`--allowedTools` and fewer MCP servers would shrink it.
+
+## Reusable pieces
+
+- `skill/codex-gateway/scripts/codex-gateway.mjs`: `daemon | ask [--wait] <conv> <prompt> | release <conv> | status | stop`
+- `skill/codex-gateway/scripts/tmux-ask.sh <tmux-session> "<prompt>"`
+- Skill: `~/.claude/skills/codex-gateway/SKILL.md`
+
+## Using it from another Claude Code session
+
+**Direct (recommended, fastest, no gateway LLM):** say "ask Codex … (codex-gateway skill)". The skill makes the session:
+1. Start the daemon if needed.
+2. Arm `Monitor: tail -n0 -F ~/.codex-gateway/events.jsonl | grep --line-buffered '"conv":"<key>"'`.
+3. Run `ask <key> "<prompt>"` and end its turn. It is woken by the event.
+
+**Via a gateway session:** run the gateway session with the skill in "Gateway mode". Clients
+`SendMessage(to="<gateway name>", message="CODEX: <prompt>")` and go idle. Replies come back as `CODEX-REPLY [reqId]: …`.
+Both sessions must be in the same permission mode.

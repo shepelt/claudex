@@ -1,0 +1,5 @@
+# generated / local test output
+schema/
+results/
+workspace/
+.DS_Store
