@@ -20,7 +20,7 @@ if [ "${1:-}" = setup ]; then
     codex login status 2>&1 | grep -q ChatGPT && ok "codex logged in with ChatGPT" || warn "run 'codex login' with your ChatGPT account"
   else warn "codex CLI not found (brew install codex  or  npm i -g @openai/codex)"; fi
   command -v claude >/dev/null && ok "claude $(command claude --version 2>/dev/null | head -1)" || warn "Claude Code CLI not found"
-  command -v tmux >/dev/null && ok "$(tmux -V)" || warn "tmux not found (only needed for --tmux and the tmux method)"
+  command -v tmux >/dev/null && ok "$(tmux -V)" || warn "tmux not found (only needed for the tmux method)"
   ln -sfn "$SKILL_DIR" "$SKILL_DST"; ok "skill linked: $SKILL_DST -> $SKILL_DIR"
   exit 0
 elif [ "${1:-}" = unsetup ]; then [ -L "$SKILL_DST" ] && rm "$SKILL_DST" && echo "removed $SKILL_DST"; exit 0
