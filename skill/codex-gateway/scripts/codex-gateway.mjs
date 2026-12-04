@@ -10,6 +10,9 @@
 //   watch [--via NAME]    follow finished turns as one short line each (for Claude Code's Monitor)
 //   ask --via NAME ...     tag a request with the gateway that sent it
 //   result <reqId>         print the full answer of a finished request
+//   cancel <conv|reqId>    interrupt the running Codex turn (and drop queued requests) of that conversation
+//   info <conv>            model / effort / cwd of the conversation's Codex thread (last turn and next turn)
+//   set <conv> model=M effort=E   sticky per-conversation settings ('-' clears)
 //   reset <conv>           forget the conversation's thread (next ask starts fresh)
 //   release <conv>         unload the thread so a human can open it with `codex resume <threadId>`
 //   status                 show conversations / threads / busy state
@@ -94,6 +97,13 @@ if (cmd === 'ask') {
   const ev = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).find(e => e?.reqId === id);
   if (!ev) { console.error(`codex-gateway: no finished request ${id}`); process.exit(1); }
   console.log(ev.status === 'completed' ? ev.text : `[${ev.status}] ${ev.error ?? ev.text ?? ''}`); process.exit(0);
+} else if (cmd === 'cancel') {            // interrupt a running turn: cancel <conv | reqId>; also drops queued requests of that conv
+  const r = await client({ op: 'cancel', target: rest[0] }); console.log(JSON.stringify(r.result)); process.exit(r.result?.error ? 1 : 0);
+} else if (cmd === 'info') {              // model / effort / cwd actually used by a conversation's Codex thread
+  const r = await client({ op: 'info', conv: rest[0] }); console.log(JSON.stringify(r.result, null, 2)); process.exit(0);
+} else if (cmd === 'set') {               // sticky settings for a conversation: set <conv> [model=M] [effort=E]  (value '-' clears)
+  const kv = Object.fromEntries(rest.slice(1).map(a => a.split('=')));
+  const r = await client({ op: 'set', conv: rest[0], ...kv }); console.log(JSON.stringify(r.result)); process.exit(0);
 } else if (cmd === 'reset') {             // forget a conversation's thread; the next ask starts a fresh Codex thread
   const r = await client({ op: 'reset', conv: rest[0] }); console.log(JSON.stringify(r.result)); process.exit(0);
 } else if (cmd === 'release') {           // hand a conversation's Codex thread to a human (codex resume <threadId>)
@@ -115,7 +125,20 @@ const threads = fs.existsSync(THREADS) ? JSON.parse(fs.readFileSync(THREADS, 'ut
 const loaded = new Set();            // threadIds live in this app-server process
 const byThread = new Map();          // threadId -> {conv, reqId, t0, text, waiters, prompt}
 const queues = new Map();            // conv -> [jobs] (one turn at a time per conversation)
-const usage = new Map();             // threadId -> last tokenUsage
+const usage = new Map();
+const SETTINGS = path.join(HOME, 'settings.json');   // conv -> {model, effort}, applied to every turn of that conv
+const settings = fs.existsSync(SETTINGS) ? JSON.parse(fs.readFileSync(SETTINGS, 'utf8')) : {};
+let modelCache;
+async function modelInfo(id) { modelCache ??= (await rpc('model/list', {})).data; return modelCache.find(m => m.id === id) ?? modelCache.find(m => m.isDefault); }
+function lastTurnContext(tid) {                       // Codex records model/effort/cwd per turn in its rollout file
+  const root = path.join(os.homedir(), '.codex', 'sessions'); let file;
+  const walk = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name.includes(tid)) file = p; } };
+  try { walk(root); } catch {}
+  if (!file) return null;
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n').reverse();
+  for (const l of lines) { try { const j = JSON.parse(l); if (j.type === 'turn_context') return j.payload; } catch {} }
+  return null;
+}             // threadId -> last tokenUsage
 let seq = 0;
 
 readline.createInterface({ input: app.stdout }).on('line', line => {
@@ -162,7 +185,8 @@ async function run(job) {
     job.isNew = !threads[job.conv];
     const tid = await threadFor(job.conv, job.cwd);
     job.t0 = Date.now(); byThread.set(tid, job);
-    await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }], model: job.model, cwd: job.cwd, sandboxPolicy: job.cwd ? { type: 'workspaceWrite', writableRoots: [job.cwd], networkAccess: false } : undefined, effort: job.effort ?? (job.isNew ? DEF_EFFORT : undefined) });
+    const started = await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }], model: job.model ?? settings[job.conv]?.model, cwd: job.cwd, sandboxPolicy: job.cwd ? { type: 'workspaceWrite', writableRoots: [job.cwd], networkAccess: false } : undefined, effort: job.effort ?? settings[job.conv]?.effort ?? (job.isNew ? DEF_EFFORT : undefined) });
+    job.turnId = started?.turn?.id; job.threadId = tid;
   } catch (e) {
     const ev = { event: 'codex.turn.completed', reqId: job.reqId, conv: job.conv, via: job.via, status: 'failed', error: e.message, ts: new Date().toISOString() };
     fs.appendFileSync(EVENTS, JSON.stringify(ev) + '\n'); job.waiters.forEach(w => w(ev));
@@ -178,6 +202,33 @@ net.createServer(sock => {
   readline.createInterface({ input: sock }).on('line', line => {
     const m = JSON.parse(line); const reply = result => sock.end(JSON.stringify({ final: true, result }) + '\n');
     if (m.op === 'status') return reply({ cwd: CWD, defaults: { model: DEF_MODEL ?? '(codex default)', effort: DEF_EFFORT ?? '(codex default)' }, threads, busy: [...byThread.values()].map(j => ({ conv: j.conv, reqId: j.reqId, sec: (Date.now() - j.t0) / 1000 })), queued: Object.fromEntries([...queues].map(([k, v]) => [k, Math.max(0, v.length - 1)])) });
+    if (m.op === 'cancel') {
+      const running = [...byThread.values()].find(j => j.conv === m.target || j.reqId === m.target);
+      const conv = running?.conv ?? [...queues.values()].flat().find(j => j.reqId === m.target)?.conv ?? m.target;
+      const q = queues.get(conv) ?? [];
+      const dropped = q.splice(running ? 1 : 0).filter(j => !running || j !== running);   // queued (not yet started) requests
+      for (const j of dropped) { const ev = { event: 'codex.turn.completed', reqId: j.reqId, conv: j.conv, via: j.via, status: 'cancelled', ts: new Date().toISOString() };
+        fs.appendFileSync(EVENTS, JSON.stringify(ev) + '\n'); j.waiters.forEach(w => w(ev)); }
+      if (!running) return reply({ conv, interrupted: null, droppedQueued: dropped.map(j => j.reqId), note: dropped.length ? undefined : 'nothing running' });
+      if (!running.turnId) return reply({ error: 'turn is still starting; retry in a moment' });
+      // turn/completed (status "interrupted") then arrives and is logged like any other finished turn
+      return rpc('turn/interrupt', { threadId: running.threadId, turnId: running.turnId })
+        .then(() => reply({ conv, interrupted: running.reqId, droppedQueued: dropped.map(j => j.reqId) }), e => reply({ error: e.message }));
+    }
+    if (m.op === 'set') {
+      const cur = settings[m.conv] ?? {};
+      for (const k of ['model', 'effort']) if (m[k] !== undefined) { if (m[k] === '-') delete cur[k]; else cur[k] = m[k]; }
+      settings[m.conv] = cur; fs.writeFileSync(SETTINGS, JSON.stringify(settings, null, 2));
+      return reply({ conv: m.conv, settings: cur, note: 'applies from the next request' });
+    }
+    if (m.op === 'info') {
+      const tid = threads[m.conv]; const ctx = tid ? lastTurnContext(tid) : null;
+      return modelInfo(ctx?.model ?? settings[m.conv]?.model ?? DEF_MODEL).then(mi => reply({
+        conv: m.conv, threadId: tid ?? null,
+        lastTurn: ctx ? { model: ctx.model, effort: ctx.effort ?? `${mi?.defaultReasoningEffort} (model default)`, cwd: ctx.cwd, sandbox: ctx.sandbox_policy?.type, approval: ctx.approval_policy } : 'no turns yet',
+        nextTurn: { model: settings[m.conv]?.model ?? ctx?.model ?? DEF_MODEL ?? mi?.id, effort: settings[m.conv]?.effort ?? ctx?.effort ?? DEF_EFFORT ?? `${mi?.defaultReasoningEffort} (model default)` },
+        available: modelCache.map(x => x.id) }), e => reply({ error: e.message }));
+    }
     if (m.op === 'reset') {
       const tid = threads[m.conv]; if (!tid) return reply({ conv: m.conv, reset: false, note: 'no thread' });
       if (byThread.has(tid)) return reply({ error: 'turn in progress' });

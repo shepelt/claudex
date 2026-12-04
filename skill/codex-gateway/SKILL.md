@@ -32,7 +32,9 @@ Requires `codex login status` → "Logged in using ChatGPT".
    `--cwd` makes Codex work in (and only write to) your project. Without it Codex uses the daemon's folder.
    Run several Codex "subagents" in parallel by using different KEYs; one KEY means one persistent thread, with requests run in order.
 3. **End your turn.** Do not sleep/poll. The Monitor event wakes you; get the answer with `node $S/codex-gateway.mjs result <reqId>`. Same `<KEY>` = same Codex thread.
-4. `TaskStop` the monitor when finished.
+4. `TaskStop` the monitor when finished. To abort a running request: `node $S/codex-gateway.mjs cancel <KEY|reqId>`
+   (interrupts the Codex turn, drops that KEY's queued requests; other conversations are unaffected).
+5. Check or set the model: `info <KEY>`, `set <KEY> model=gpt-6-luna effort=high` (sticky; `-` clears).
 
 Model/effort per request: `ask --model gpt-6-luna --effort low <KEY> "..."` (sticks to that thread). Via a gateway: `CODEX(model=gpt-6-luna,effort=low,cwd=/abs/path): ...` (any subset).
 

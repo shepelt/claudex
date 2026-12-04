@@ -3,7 +3,7 @@
 # Codex thread working in --cwd; CODEX: messages from other Claude sessions are relayed too.
 # usage: claudex [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]
 #   --no-proxy   answer the human with Claude itself (only relay peer CODEX: messages)
-#   //new  //status   typed in the session: fresh Codex thread / bridge status
+#   //new  //cancel  //status  //model M [E]  //effort E  //models   typed in the session
 #   --codex-model M / --codex-effort E   default Codex model/effort for new threads (applies when this starts the bridge daemon)
 #   Run it inside tmux/screen yourself if you want it detached.
 #   --cwd    working directory for Codex threads (only used if the bridge daemon is not already running)
@@ -50,7 +50,10 @@ if [ $PROXY = 1 ]; then HUMAN_RULES="- HUMAN messages (typed at this terminal or
   Monitor event or task notification) all go to Codex. You never do the task yourself: no reading files, no other commands,
   no answering from your own knowledge.
   * '//new'    -> Bash: node $GW reset '$HKEY'   then reply: new Codex thread.
-  * '//status' -> Bash: node $GW status          then reply with a one-line summary.
+  * '//cancel' -> Bash: node $GW cancel '$HKEY'  then reply with one line saying what was interrupted.
+  * '//status' -> Bash: node $GW info '$HKEY'   then reply with its lastTurn and nextTurn model/effort/cwd in two short lines.
+  * '//model <model> [<effort>]' or '//effort <effort>' -> Bash: node $GW set '$HKEY' model=<model> effort=<effort>
+    (only the given keys) then reply with one line confirming. '//models' -> list 'available' from node $GW info '$HKEY'.
   * anything else -> Bash (message verbatim inside the heredoc, never edited or translated):
       node $GW ask --via '$NAME' --cwd '$CWD' '$HKEY' <<'CODEX_EOF'
       <message>

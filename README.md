@@ -21,7 +21,7 @@ It only creates symlinks and has no npm dependencies. Commands:
   `//new` starts a fresh thread and `//status` shows the bridge. `CODEX:` messages from other Claude sessions are relayed too.
   `--no-proxy` makes Claude answer you itself.
 - `codex-gateway ask` starts the bridge daemon in the background when it isn't running (verified: two concurrent asks started exactly one daemon), so no manual start or launchd setup is needed.
-- `codex-gateway daemon | ask [--wait] [--model M] [--effort E] [--cwd DIR] <conv> <prompt> | result <reqId> | reset <conv> | watch [--via NAME] | release <conv> | status | stop`: the bridge CLI
+- `codex-gateway daemon | ask [--wait] [--model M] [--effort E] [--cwd DIR] <conv> <prompt> | result <reqId> | cancel <conv\|reqId> | info <conv> | set <conv> model=M effort=E | reset <conv> | watch [--via NAME] | release <conv> | status | stop`: the bridge CLI
 - `claudex unsetup && npm uninstall -g claudex`: remove
 
 Tested on: macOS (arm64), Claude Code 2.1.336, codex-cli 0.174.0. The Codex app-server protocol is marked experimental and may change.
@@ -190,6 +190,14 @@ Others' events no longer wake it, and an event shows as a single line `codex don
 
 Caveat: Claude is told never to do the work itself, but in auto mode its Bash isn't technically limited to the bridge
 (`--allowedTools` only pre-approves commands). In an earlier non-proxy run, Haiku answered a file question itself with `cat`.
+
+## Cancel, inspect, switch model (verified on an isolated test bridge)
+
+- `codex-gateway cancel <conv|reqId>`: `turn/interrupt` on the running turn and drop that conversation's queued requests. The event
+  shows `status: interrupted` within a second, queued requests show `cancelled`, other conversations keep running, and the thread stays usable.
+- `codex-gateway info <conv>`: the model, effort, cwd and sandbox of the last turn (from Codex's rollout record), plus the next turn's settings.
+- `codex-gateway set <conv> model=M effort=E`: sticky per-conversation settings.
+- In `claudex`: `//cancel`, `//status`, `//model M [E]`, `//effort E`, `//models`.
 
 ## Choosing the Codex model
 
