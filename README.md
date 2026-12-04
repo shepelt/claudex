@@ -21,7 +21,7 @@ It only creates symlinks and has no npm dependencies. Commands:
   `//new` starts a fresh thread and `//status` shows the bridge. `CODEX:` messages from other Claude sessions are relayed too.
   `--no-proxy` makes Claude answer you itself.
 - `codex-gateway ask` starts the bridge daemon in the background when it isn't running (verified: two concurrent asks started exactly one daemon), so no manual start or launchd setup is needed.
-- `codex-gateway daemon | ask [--wait] [--model M] [--effort E] [--cwd DIR] <conv> <prompt> | result <reqId> | reset <conv> | release <conv> | status | stop`: the bridge CLI
+- `codex-gateway daemon | ask [--wait] [--model M] [--effort E] [--cwd DIR] <conv> <prompt> | result <reqId> | reset <conv> | watch [--via NAME] | release <conv> | status | stop`: the bridge CLI
 - `claudex unsetup && npm uninstall -g claudex`: remove
 
 Tested on: macOS (arm64), Claude Code 2.1.336, codex-cli 0.174.0. The Codex app-server protocol is marked experimental and may change.
@@ -179,6 +179,14 @@ Started in a test folder, then typed into the session:
 2. "What file did you create a moment ago?" → "I created notes.txt." (same thread)
 3. `//new`, then "What file did you create earlier?" → "NONE" (fresh thread)
 4. Meanwhile Claude A sent `CODEX: Reply with exactly PEER-OK` → it got `CODEX-REPLY [...]: PEER-OK`.
+
+Fidelity: the first version appended the relay rules to Claude Code's system prompt, and Haiku paraphrased Codex's answer
+(it added an intro and turned paragraphs into bullets). Now the rules **replace** the system prompt (`--system-prompt`).
+Comparing the transcript reply with `codex-gateway result <reqId>` gave a character-for-character match, including bold, inline code
+and a list. `CLAUDEX_SYSMODE=append` restores the old behavior.
+
+Quiet output: each gateway watches only its own requests (`codex-gateway watch --via <name>`, requests tagged with `ask --via`).
+Others' events no longer wake it, and an event shows as a single line `codex done <reqId> conv=… status=…`.
 
 Caveat: Claude is told never to do the work itself, but in auto mode its Bash isn't technically limited to the bridge
 (`--allowedTools` only pre-approves commands). In an earlier non-proxy run, Haiku answered a file question itself with `cat`.
