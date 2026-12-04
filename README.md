@@ -191,6 +191,13 @@ Others' events no longer wake it, and an event shows as a single line `codex don
 Caveat: Claude is told never to do the work itself, but in auto mode its Bash isn't technically limited to the bridge
 (`--allowedTools` only pre-approves commands). In an earlier non-proxy run, Haiku answered a file question itself with `cat`.
 
+## Several gateways
+
+Run one `claudex` per project, for example `cd ~/projB && claudex --name codex-b`. They share one bridge (one Codex process), but each
+gateway sees only its own requests. A peer's `CODEX:` request runs in that gateway's folder (unless `CODEX(cwd=…)` overrides it) and in
+a thread per peer and gateway (`claudeA@codex-b`), so asking two gateways never mixes contexts. Verified: Claude A asked codex-b
+"run pwd" and got codex-b's folder back.
+
 ## Cancel, inspect, switch model (verified on an isolated test bridge)
 
 - `codex-gateway cancel <conv|reqId>`: `turn/interrupt` on the running turn and drop that conversation's queued requests. The event
