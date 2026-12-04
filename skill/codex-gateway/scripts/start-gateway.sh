@@ -1,16 +1,28 @@
 #!/bin/bash
 # Launch a lightweight Claude Code session that relays CODEX: requests from other sessions to the Codex bridge.
-# usage: claudecodex (start-gateway.sh) [--tmux] [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]
+# usage: claudecodex [--tmux] [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]
 #   --tmux   run detached in a tmux session of the same name (attach: tmux attach -t <name>)
 #   --cwd    working directory for Codex threads (only used if the bridge daemon is not already running)
+#   claudecodex setup | unsetup   link/unlink the codex-gateway skill into ~/.claude/skills
 set -euo pipefail
+SELF="$(node -e 'console.log(require("fs").realpathSync(process.argv[1]))' "$0")"   # follow symlinks (~/.local/bin, npm bin)
+DIR="$(dirname "$SELF")"; GW="$DIR/codex-gateway.mjs"; SKILL_DIR="$(dirname "$DIR")"; SKILL_DST="$HOME/.claude/skills/codex-gateway"
+
+# claudecodex setup | unsetup : link/unlink the Claude Code skill (needed after `npm i -g`)
+if [ "${1:-}" = setup ]; then
+  mkdir -p "$(dirname "$SKILL_DST")"
+  if [ -e "$SKILL_DST" ] && [ ! -L "$SKILL_DST" ]; then echo "$SKILL_DST exists and is not a symlink; move it away first" >&2; exit 1; fi
+  ln -sfn "$SKILL_DIR" "$SKILL_DST"; echo "skill linked: $SKILL_DST -> $SKILL_DIR"
+  codex login status 2>&1 | grep -q ChatGPT || echo "note: run 'codex login' (ChatGPT account) before use"
+  exit 0
+elif [ "${1:-}" = unsetup ]; then [ -L "$SKILL_DST" ] && rm "$SKILL_DST" && echo "removed $SKILL_DST"; exit 0
+elif [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then sed -n '2,7p' "$SELF"; exit 0; fi
+
 NAME=codex-gateway; MODEL=claude-haiku-5-5; TMUX_MODE=0; CWD="$PWD"; MODE=auto
 while [ $# -gt 0 ]; do case "$1" in
   --tmux) TMUX_MODE=1;; --name) NAME=$2; shift;; --model) MODEL=$2; shift;; --cwd) CWD=$2; shift;;
   --permission-mode) MODE=$2; shift;; *) echo "unknown arg $1" >&2; exit 2;; esac; shift; done
 
-SELF="$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$0")"   # follow symlinks (e.g. ~/.local/bin/claudecodex)
-DIR="$(dirname "$SELF")"; GW="$DIR/codex-gateway.mjs"
 mkdir -p ~/.codex-gateway
 # 1. bridge daemon (idempotent)
 if ! node "$GW" status >/dev/null 2>&1; then

@@ -23,6 +23,7 @@ const CWD = process.env.GW_CWD || process.cwd();
 fs.mkdirSync(HOME, { recursive: true });
 
 const [cmd, ...rest] = process.argv.slice(2);
+process.on('unhandledRejection', e => { console.error(`codex-gateway: ${e.message}`); process.exit(1); });
 
 function client(msg) {
   return new Promise((res, rej) => {

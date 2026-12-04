@@ -7,12 +7,28 @@ timestamps (`~/.claude/projects/*/*.jsonl`), the gateway event log, and `time.ti
 
 ## Install
 
+Requirements: macOS or Linux, Node ≥ 18, [Codex CLI](https://github.com/openai/codex) logged in with a ChatGPT account (`codex login`),
+Claude Code (cross-session messaging + Monitor), and optionally tmux.
+
+**npm (from GitHub, no clone needed):**
 ```bash
-./install.sh            # checks node/codex/tmux/claude, links the skill and `claudecodex`
-./install.sh --uninstall
+npm install -g github:<owner>/<repo>
+claudecodex setup          # links the codex-gateway skill into ~/.claude/skills
 ```
-No package manager is needed: the scripts use only Node built-ins. The install creates symlinks into this repo
-(`~/.claude/skills/codex-gateway` → `skill/codex-gateway`, `~/.local/bin/claudecodex` → `start-gateway.sh`), so repo edits apply immediately.
+
+**or from a clone:**
+```bash
+./install.sh               # checks prerequisites, links the skill and ~/.local/bin/claudecodex
+```
+
+Both create symlinks only, and there are no npm dependencies. Commands:
+- `claudecodex [--tmux] [--name N] [--model M] [--cwd DIR]`: start the Haiku relay gateway session
+- `codex-gateway daemon | ask [--wait] <conv> <prompt> | release <conv> | status | stop`: the bridge CLI (npm install only;
+  otherwise `node ~/.claude/skills/codex-gateway/scripts/codex-gateway.mjs`)
+- `claudecodex unsetup` / `./install.sh --uninstall`
+
+Tested on: macOS (arm64), Claude Code 2.1.336, codex-cli 0.174.0. The Codex app-server protocol is marked experimental and may change.
+For the tmux method, create `<workdir>/.codex/hooks.json` as shown in SKILL.md and trust it once in the Codex TUI.
 
 ## Layout
 

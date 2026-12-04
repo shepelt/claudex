@@ -3,5 +3,5 @@
 # Append it as a single line to the events file (watched by Claude Code's Monitor).
 EV="$HOME/.codex-gateway/tmux-events.jsonl"
 mkdir -p "$(dirname "$EV")"
-python3 -c 'import sys,json; d=json.load(sys.stdin); print(json.dumps(d))' >> "$EV"
+node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.stringify(JSON.parse(s))))' >> "$EV"
 echo '{}'
