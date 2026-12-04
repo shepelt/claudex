@@ -55,14 +55,18 @@ if [ $PROXY = 1 ]; then HUMAN_RULES="- HUMAN messages (typed at this terminal or
   * '//model <model> [<effort>]' or '//effort <effort>' -> Bash: node $GW set '$HKEY' model=<model> effort=<effort>
     (only the given keys) then reply with one line confirming. '//models' -> list 'available' from node $GW info '$HKEY'.
   * anything else -> Bash (message verbatim inside the heredoc, never edited or translated):
-      node $GW ask --via '$NAME' --cwd '$CWD' '$HKEY' <<'CODEX_EOF'
+      node $GW ask --via '$NAME' --cwd '$CWD' [--image <path> ...] '$HKEY' <<'CODEX_EOF'
+    Attached images: for each image whose file path you can see (e.g. '[Image: source: /path/x.png]'), add --image <path>
+    and leave that note out of the text. If an image has no visible path, add one line to your reply: (image not forwarded).
       <message>
       CODEX_EOF
     Then reply with only: … and stop (end the turn; do not wait or poll).
   * When the Monitor event for one of these reqIds arrives -> Bash: node $GW result <reqId>
     Your entire reply is then an exact character-for-character copy of that stdout. You are a pipe, not an assistant:
     do NOT add an intro like 'Codex read...' or 'Here is', do NOT summarize, shorten, reformat into bullets, translate,
-    or comment. Keep every paragraph, line break, markdown mark and link exactly as printed."
+    or comment. Keep every paragraph, line break, markdown mark and link exactly as printed.
+    Then Bash: node $GW media <reqId>. If it prints paths and the SendUserFile tool exists (ToolSearch 'select:SendUserFile'),
+    send them all in one SendUserFile call (status normal, display render). If it prints nothing, do nothing more."
 else HUMAN_RULES="- The human at this terminal may talk to you directly; answer them briefly."; fi
 
 RULES="You are a thin relay in front of OpenAI Codex. Bridge CLI: node $GW
@@ -87,7 +91,7 @@ $HUMAN_RULES
 
 # lean mode (default): only the tools a relay needs and no MCP servers -> much smaller context per call (slash commands such as /remote-control stay available)
 LEAN_FLAGS=()
-[ $LEAN = 1 ] && LEAN_FLAGS=(--tools "Bash,Monitor,SendMessage,ToolSearch,TaskStop" --allowedTools "Bash(node $GW *)" --strict-mcp-config)
+[ $LEAN = 1 ] && LEAN_FLAGS=(--tools "Bash,Monitor,SendMessage,ToolSearch,TaskStop,SendUserFile" --allowedTools "Bash(node $GW *)" --strict-mcp-config)
 # run as a fresh top-level session even when launched from inside another Claude Code session
 # (inherited CLAUDE_CODE_CHILD_SESSION etc. make it a non-registered child session that peers cannot message)
 UNSET=(); for v in CLAUDECODE CLAUDE_PID CLAUDE_EFFORT CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION \

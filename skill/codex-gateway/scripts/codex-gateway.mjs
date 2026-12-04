@@ -5,10 +5,12 @@
 //                          (starts the daemon in the background if needed; default folder = GW_CWD or caller cwd)
 //   ask --wait <conv> <p>  same, but block until the turn completes and print the answer
 //   ask --model M --effort E ...   per-request Codex model / reasoning effort (sticks to that thread)
+//   ask --image PATH ...    attach a local image (repeatable)
 //   ask --cwd DIR ...       working dir (and sandbox write root) for that thread; default: the daemon's GW_CWD
 // Defaults for new threads: GW_CODEX_MODEL, GW_CODEX_EFFORT env vars of the daemon (else Codex's own default)
 //   watch [--via NAME]    follow finished turns as one short line each (for Claude Code's Monitor)
 //   ask --via NAME ...     tag a request with the gateway that sent it
+//   media <reqId>          image/video/pdf files that exist and are mentioned in the answer (absolute paths)
 //   result <reqId>         print the full answer of a finished request
 //   cancel <conv|reqId>    interrupt the running Codex turn (and drop queued requests) of that conversation
 //   info <conv>            model / effort / cwd of the conversation's Codex thread (last turn and next turn)
@@ -76,11 +78,12 @@ async function client(msg, { autostart = false } = {}) {
 }
 
 if (cmd === 'ask') {
-  let wait = false, model, effort, cwd, via;
-  while (rest[0]?.startsWith('--')) { const f = rest.shift(); if (f === '--wait') wait = true; else if (f === '--model') model = rest.shift(); else if (f === '--effort') effort = rest.shift(); else if (f === '--cwd') cwd = path.resolve(rest.shift()); else if (f === '--via') via = rest.shift(); else { console.error(`unknown flag ${f}`); process.exit(2); } }
+  let wait = false, model, effort, cwd, via; const images = [];
+  while (rest[0]?.startsWith('--')) { const f = rest.shift(); if (f === '--wait') wait = true; else if (f === '--model') model = rest.shift(); else if (f === '--effort') effort = rest.shift(); else if (f === '--cwd') cwd = path.resolve(rest.shift()); else if (f === '--via') via = rest.shift(); else if (f === '--image') images.push(path.resolve(rest.shift())); else { console.error(`unknown flag ${f}`); process.exit(2); } }
   const [conv, ...words] = rest;
   const prompt = words.join(' ') || fs.readFileSync(0, 'utf8');
-  const r = await client({ op: 'ask', conv, prompt, wait, model, effort, cwd, via }, { autostart: true });
+  for (const im of images) if (!fs.existsSync(im)) { console.error(`codex-gateway: image not found: ${im}`); process.exit(2); }
+  const r = await client({ op: 'ask', conv, prompt, wait, model, effort, cwd, via, images }, { autostart: true });
   console.log(JSON.stringify(r.result));
   process.exit(r.result?.error ? 1 : 0);
 } else if (cmd === 'watch') {             // follow events, one compact line per finished turn; --via NAME = only that gateway's requests
@@ -93,6 +96,17 @@ if (cmd === 'ask') {
     console.log(`codex done ${e.reqId} conv=${e.conv} status=${e.status}`);
   });
   await new Promise(() => {});
+} else if (cmd === 'media') {             // existing image/video/pdf files mentioned in a finished answer, one absolute path per line
+  const id = rest[0]; const lines = fs.existsSync(EVENTS) ? fs.readFileSync(EVENTS, 'utf8').trim().split('\n').reverse() : [];
+  const ev = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).find(e => e?.reqId === id);
+  if (!ev) { console.error(`codex-gateway: no finished request ${id}`); process.exit(1); }
+  const text = ev.text ?? '', base = ev.cwd ?? CWD, found = new Set();
+  const re = /(?:\]\(<?|`|^|\s|["'(])((?:~|\.{0,2}\/|[A-Za-z0-9_])[^\s`"'<>()\]]*?\.(?:png|jpe?g|gif|webp|svg|mp4|mov|webm|pdf))(?=>?\)|`|\s|["').,:;]|$)/gim;
+  for (const m of text.matchAll(re)) {
+    let p = m[1].replace(/^~(?=\/)/, os.homedir()); p = path.isAbsolute(p) ? p : path.resolve(base, p);
+    if (fs.existsSync(p) && fs.statSync(p).isFile()) found.add(p);
+  }
+  for (const p of found) console.log(p); process.exit(0);
 } else if (cmd === 'result') {            // print the full Codex answer of a finished request (from events.jsonl)
   const id = rest[0]; const lines = fs.existsSync(EVENTS) ? fs.readFileSync(EVENTS, 'utf8').trim().split('\n').reverse() : [];
   const ev = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).find(e => e?.reqId === id);
@@ -158,7 +172,7 @@ function finish(threadId, turn) {
   const j = byThread.get(threadId); if (!j) return;
   byThread.delete(threadId);
   const u = usage.get(threadId);
-  const ev = { event: 'codex.turn.completed', reqId: j.reqId, conv: j.conv, via: j.via, threadId, status: turn.status,
+  const ev = { event: 'codex.turn.completed', reqId: j.reqId, conv: j.conv, via: j.via, cwd: j.cwd ?? CWD, threadId, status: turn.status,
     ms: Date.now() - j.t0, tokens: u?.last ?? u, text: j.text ?? '', error: turn.error ?? undefined, ts: new Date().toISOString() };
   fs.appendFileSync(EVENTS, JSON.stringify(ev) + '\n');      // <- the wake-up signal
   j.waiters.forEach(w => w(ev));
@@ -186,7 +200,7 @@ async function run(job) {
     job.isNew = !threads[job.conv];
     const tid = await threadFor(job.conv, job.cwd);
     job.t0 = Date.now(); byThread.set(tid, job);
-    const started = await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }], model: job.model ?? settings[job.conv]?.model, cwd: job.cwd, sandboxPolicy: job.cwd ? { type: 'workspaceWrite', writableRoots: [job.cwd], networkAccess: false } : undefined, effort: job.effort ?? settings[job.conv]?.effort ?? (job.isNew ? DEF_EFFORT : undefined) });
+    const started = await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }, ...(job.images ?? []).map(p => ({ type: 'localImage', path: p }))], model: job.model ?? settings[job.conv]?.model, cwd: job.cwd, sandboxPolicy: job.cwd ? { type: 'workspaceWrite', writableRoots: [job.cwd], networkAccess: false } : undefined, effort: job.effort ?? settings[job.conv]?.effort ?? (job.isNew ? DEF_EFFORT : undefined) });
     job.turnId = started?.turn?.id; job.threadId = tid;
   } catch (e) {
     const ev = { event: 'codex.turn.completed', reqId: job.reqId, conv: job.conv, via: job.via, status: 'failed', error: e.message, ts: new Date().toISOString() };
@@ -245,7 +259,7 @@ net.createServer(sock => {
     if (m.op === 'stop') { reply({ stopping: true }); setTimeout(() => { app.kill(); process.exit(0); }, 100); return; }
     if (m.op === 'ask') {
       if (!m.conv || !m.prompt) return reply({ error: 'conv and prompt required' });
-      const job = { conv: m.conv, prompt: m.prompt, model: m.model, cwd: m.cwd, via: m.via, effort: m.effort, reqId: `r${Date.now().toString(36)}${(++seq).toString(36)}`, waiters: [] };
+      const job = { conv: m.conv, prompt: m.prompt, images: m.images, model: m.model, cwd: m.cwd, via: m.via, effort: m.effort, reqId: `r${Date.now().toString(36)}${(++seq).toString(36)}`, waiters: [] };
       if (m.wait) job.waiters.push(ev => reply(ev));
       const q = queues.get(m.conv) || []; queues.set(m.conv, q); q.push(job);
       if (q.length === 1) run(job);

@@ -206,6 +206,17 @@ answering each other. Verified: Claude A sent a plain message, got Codex's answe
 Also observed: a message from a session on **another machine** (over Remote Control) reached `claudex`. Its reply back across machines
 hasn't been checked yet.
 
+## Images
+
+- **In:** `codex-gateway ask --image <path> …` attaches a local image as Codex `localImage` input. Verified: Codex correctly described a
+  generated red/blue test image without opening any file. In `claudex`, images whose file path the model can see
+  (Claude Code shows pasted images as `[Image: source: <path>]`) are forwarded this way.
+- **Out:** `codex-gateway media <reqId>` lists image/video/PDF files that exist and are mentioned in Codex's answer (markdown links, code
+  spans, bare paths; relative paths resolve against the request's cwd). Verified with two SVGs, one in a subfolder. `claudex` sends them
+  with `SendUserFile`, which Claude Code only offers while `/remote-control` is active (verified), so they show up on your phone or in the browser.
+- Not yet verified end to end: attaching an image from the Claude app over Remote Control (whether a file path is visible to the
+  model) and receiving the file on the phone.
+
 ## Cancel, inspect, switch model (verified on an isolated test bridge)
 
 - `codex-gateway cancel <conv|reqId>`: `turn/interrupt` on the running turn and drop that conversation's queued requests. The event
