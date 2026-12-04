@@ -16,6 +16,7 @@ claudex setup                        # checks prerequisites, links the skill int
 ```
 It only creates symlinks and has no npm dependencies. Commands:
 - `claudex [--name N] [--model M] [--cwd DIR] [--codex-model M] [--codex-effort E] [--full]`: start the Haiku relay gateway in this terminal (wrap it in tmux or screen yourself)
+- `codex-gateway ask` starts the bridge daemon in the background when it isn't running (verified: two concurrent asks started exactly one daemon), so no manual start or launchd setup is needed.
 - `codex-gateway daemon | ask [--wait] [--model M] [--effort E] [--cwd DIR] <conv> <prompt> | release <conv> | status | stop`: the bridge CLI
 - `claudex unsetup && npm uninstall -g claudex`: remove
 

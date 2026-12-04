@@ -18,13 +18,10 @@ A Claude Code `Monitor` on that file wakes an idle session the moment Codex fini
 
 `S=~/.claude/skills/codex-gateway/scripts`
 
-## 0. Make sure the daemon is running (idempotent)
+## 0. The bridge daemon
 
-```bash
-S=~/.claude/skills/codex-gateway/scripts
-node $S/codex-gateway.mjs status >/dev/null 2>&1 || (mkdir -p ~/.codex-gateway; GW_CWD="$PWD" nohup node $S/codex-gateway.mjs daemon >> ~/.codex-gateway/daemon.log 2>&1 &) ; sleep 2; node $S/codex-gateway.mjs status
-```
-`GW_CWD` is the working directory Codex threads are created in (sandbox `workspace-write`, approvals `never`).
+`ask` starts the daemon in the background automatically if it isn't running (default folder: `GW_CWD` or the caller's cwd;
+use `--cwd` per request anyway). To start it explicitly: `node $S/codex-gateway.mjs daemon`. `status` / `stop` manage it.
 Requires `codex login status` → "Logged in using ChatGPT".
 
 ## Mode 1: Direct (recommended, no gateway LLM in the loop)

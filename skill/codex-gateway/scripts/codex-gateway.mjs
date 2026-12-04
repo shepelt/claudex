@@ -2,6 +2,7 @@
 // Minimal Codex gateway: one `codex app-server` (JSON-RPC over stdio) shared by many conversations.
 //   daemon                 start the bridge (spawns codex app-server, listens on a unix socket)
 //   ask <conv> <prompt>    submit a turn asynchronously; prints {"reqId":...} and exits at once
+//                          (starts the daemon in the background if needed; default folder = GW_CWD or caller cwd)
 //   ask --wait <conv> <p>  same, but block until the turn completes and print the answer
 //   ask --model M --effort E ...   per-request Codex model / reasoning effort (sticks to that thread)
 //   ask --cwd DIR ...       working dir (and sandbox write root) for that thread; default: the daemon's GW_CWD
@@ -29,14 +30,41 @@ fs.mkdirSync(HOME, { recursive: true });
 const [cmd, ...rest] = process.argv.slice(2);
 process.on('unhandledRejection', e => { console.error(`codex-gateway: ${e.message}`); process.exit(1); });
 
-function client(msg) {
+function connectOnce(msg) {
   return new Promise((res, rej) => {
     const s = net.connect(SOCK);
     let buf = '';
     s.on('connect', () => s.write(JSON.stringify(msg) + '\n'));
     s.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); const m = JSON.parse(line); if (m.final) { s.end(); res(m); } else process.stdout.write(JSON.stringify(m) + '\n'); } });
-    s.on('error', e => { console.error(`codex-gateway: daemon not running (${SOCK}). Start it with: codex-gateway daemon  (or run claudex)`); process.exit(1); });
+    s.on('error', rej);
   });
+}
+
+// Start the daemon in the background if it is not running (used by `ask`). A lock file prevents two clients racing.
+async function ensureDaemon() {
+  const lock = path.join(HOME, 'start.lock');
+  let mine = false;
+  try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx' }); mine = true; }
+  catch { if (Date.now() - fs.statSync(lock).mtimeMs > 20000) { fs.rmSync(lock, { force: true }); return ensureDaemon(); } }
+  if (mine) {
+    const out = fs.openSync(path.join(HOME, 'daemon.log'), 'a');
+    spawn(process.execPath, [new URL(import.meta.url).pathname, 'daemon'], { detached: true, stdio: ['ignore', out, out], env: { ...process.env, GW_CWD: CWD } }).unref();
+    console.error(`codex-gateway: started bridge daemon (cwd ${CWD})`);
+  }
+  for (let i = 0; i < 100; i++) {           // wait up to ~20s for the socket
+    await new Promise(r => setTimeout(r, 200));
+    if (await connectOnce({ op: 'status' }).then(() => true, () => false)) { if (mine) fs.rmSync(lock, { force: true }); return; }
+  }
+  if (mine) fs.rmSync(lock, { force: true });
+  throw new Error(`bridge daemon did not start; see ${path.join(HOME, 'daemon.log')}`);
+}
+
+async function client(msg, { autostart = false } = {}) {
+  try { return await connectOnce(msg); }
+  catch (e) {
+    if (!autostart || !['ENOENT', 'ECONNREFUSED'].includes(e.code)) { console.error(`codex-gateway: daemon not running (${SOCK}). Start it with: codex-gateway daemon  (or run claudex)`); process.exit(1); }
+    await ensureDaemon(); return connectOnce(msg);
+  }
 }
 
 if (cmd === 'ask') {
@@ -44,7 +72,7 @@ if (cmd === 'ask') {
   while (rest[0]?.startsWith('--')) { const f = rest.shift(); if (f === '--wait') wait = true; else if (f === '--model') model = rest.shift(); else if (f === '--effort') effort = rest.shift(); else if (f === '--cwd') cwd = path.resolve(rest.shift()); else { console.error(`unknown flag ${f}`); process.exit(2); } }
   const [conv, ...words] = rest;
   const prompt = words.join(' ') || fs.readFileSync(0, 'utf8');
-  const r = await client({ op: 'ask', conv, prompt, wait, model, effort, cwd });
+  const r = await client({ op: 'ask', conv, prompt, wait, model, effort, cwd }, { autostart: true });
   console.log(JSON.stringify(r.result));
   process.exit(r.result?.error ? 1 : 0);
 } else if (cmd === 'release') {           // hand a conversation's Codex thread to a human (codex resume <threadId>)
