@@ -4,6 +4,7 @@
 //   ask <conv> <prompt>    submit a turn asynchronously; prints {"reqId":...} and exits at once
 //   ask --wait <conv> <p>  same, but block until the turn completes and print the answer
 //   ask --model M --effort E ...   per-request Codex model / reasoning effort (sticks to that thread)
+//   ask --cwd DIR ...       working dir (and sandbox write root) for that thread; default: the daemon's GW_CWD
 // Defaults for new threads: GW_CODEX_MODEL, GW_CODEX_EFFORT env vars of the daemon (else Codex's own default)
 //   release <conv>         unload the thread so a human can open it with `codex resume <threadId>`
 //   status                 show conversations / threads / busy state
@@ -39,11 +40,11 @@ function client(msg) {
 }
 
 if (cmd === 'ask') {
-  let wait = false, model, effort;
-  while (rest[0]?.startsWith('--')) { const f = rest.shift(); if (f === '--wait') wait = true; else if (f === '--model') model = rest.shift(); else if (f === '--effort') effort = rest.shift(); else { console.error(`unknown flag ${f}`); process.exit(2); } }
+  let wait = false, model, effort, cwd;
+  while (rest[0]?.startsWith('--')) { const f = rest.shift(); if (f === '--wait') wait = true; else if (f === '--model') model = rest.shift(); else if (f === '--effort') effort = rest.shift(); else if (f === '--cwd') cwd = path.resolve(rest.shift()); else { console.error(`unknown flag ${f}`); process.exit(2); } }
   const [conv, ...words] = rest;
   const prompt = words.join(' ') || fs.readFileSync(0, 'utf8');
-  const r = await client({ op: 'ask', conv, prompt, wait, model, effort });
+  const r = await client({ op: 'ask', conv, prompt, wait, model, effort, cwd });
   console.log(JSON.stringify(r.result));
   process.exit(r.result?.error ? 1 : 0);
 } else if (cmd === 'release') {           // hand a conversation's Codex thread to a human (codex resume <threadId>)
@@ -51,7 +52,7 @@ if (cmd === 'ask') {
 } else if (cmd === 'status' || cmd === 'stop') {
   const r = await client({ op: cmd }); console.log(JSON.stringify(r.result, null, 2)); process.exit(0);
 } else if (cmd !== 'daemon') {
-  console.error('usage: codex-gateway daemon | ask [--wait] [--model M] [--effort E] <conv> <prompt> | release <conv> | status | stop'); process.exit(2);
+  console.error('usage: codex-gateway daemon | ask [--wait] [--model M] [--effort E] [--cwd DIR] <conv> <prompt> | release <conv> | status | stop'); process.exit(2);
 }
 
 // ---------------- daemon ----------------
@@ -91,7 +92,7 @@ function finish(threadId, turn) {
   const q = queues.get(j.conv); q.shift(); if (q.length) run(q[0]);
 }
 
-async function threadFor(conv) {
+async function threadFor(conv, cwd) {
   let tid = threads[conv];
   if (tid && !loaded.has(tid)) {
     try { await rpc('thread/resume', { threadId: tid }); loaded.add(tid); log('resumed', conv, tid); }
@@ -100,7 +101,7 @@ async function threadFor(conv) {
       log('resume failed, new thread', conv, e.message); tid = null; }
   }
   if (!tid) {
-    const r = await rpc('thread/start', { cwd: CWD, approvalPolicy: 'never', sandbox: 'workspace-write', model: DEF_MODEL });
+    const r = await rpc('thread/start', { cwd: cwd || CWD, approvalPolicy: 'never', sandbox: 'workspace-write', model: DEF_MODEL });
     tid = r.thread.id; threads[conv] = tid; loaded.add(tid);
     fs.writeFileSync(THREADS, JSON.stringify(threads, null, 2));
   }
@@ -110,9 +111,9 @@ async function threadFor(conv) {
 async function run(job) {
   try {
     job.isNew = !threads[job.conv];
-    const tid = await threadFor(job.conv);
+    const tid = await threadFor(job.conv, job.cwd);
     job.t0 = Date.now(); byThread.set(tid, job);
-    await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }], model: job.model, effort: job.effort ?? (job.isNew ? DEF_EFFORT : undefined) });
+    await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }], model: job.model, cwd: job.cwd, sandboxPolicy: job.cwd ? { type: 'workspaceWrite', writableRoots: [job.cwd], networkAccess: false } : undefined, effort: job.effort ?? (job.isNew ? DEF_EFFORT : undefined) });
   } catch (e) {
     const ev = { event: 'codex.turn.completed', reqId: job.reqId, conv: job.conv, status: 'failed', error: e.message, ts: new Date().toISOString() };
     fs.appendFileSync(EVENTS, JSON.stringify(ev) + '\n'); job.waiters.forEach(w => w(ev));
@@ -136,7 +137,7 @@ net.createServer(sock => {
     if (m.op === 'stop') { reply({ stopping: true }); setTimeout(() => { app.kill(); process.exit(0); }, 100); return; }
     if (m.op === 'ask') {
       if (!m.conv || !m.prompt) return reply({ error: 'conv and prompt required' });
-      const job = { conv: m.conv, prompt: m.prompt, model: m.model, effort: m.effort, reqId: `r${Date.now().toString(36)}${(++seq).toString(36)}`, waiters: [] };
+      const job = { conv: m.conv, prompt: m.prompt, model: m.model, cwd: m.cwd, effort: m.effort, reqId: `r${Date.now().toString(36)}${(++seq).toString(36)}`, waiters: [] };
       if (m.wait) job.waiters.push(ev => reply(ev));
       const q = queues.get(m.conv) || []; queues.set(m.conv, q); q.push(job);
       if (q.length === 1) run(job);

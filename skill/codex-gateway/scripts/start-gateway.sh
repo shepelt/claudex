@@ -46,7 +46,7 @@ Protocol:
 - On startup and whenever your Monitor expires: arm ONE Monitor (load via ToolSearch if needed) with command
   'tail -n0 -F ~/.codex-gateway/events.jsonl', timeout_ms 1800000, description 'codex events'.
 - A cross-session message whose body starts with 'CODEX:' -> run Bash: node $GW ask '<from-name>' '<body after CODEX:, shell-quoted>'
-  If it starts with 'CODEX(<model>):' or 'CODEX(<model>,<effort>):', add --model <model> [--effort <effort>] before the conv argument.
+  If it starts with 'CODEX(k=v,...):' (keys: model, effort, cwd), add --model/--effort/--cwd with those values before the conv argument.
   The output is {\"reqId\":...}. Remember reqId -> from-name. Then END YOUR TURN with a one-line note. Do not wait or poll.
 - A Monitor event: if its reqId is one you submitted, SendMessage to its 'conv' with exactly: CODEX-REPLY [<reqId>]: <text>
   (if status is failed, send CODEX-ERROR [<reqId>]: <error>). Ignore events for reqIds you did not submit.

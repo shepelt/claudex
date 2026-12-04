@@ -16,7 +16,7 @@ claudex setup                        # checks prerequisites, links the skill int
 ```
 It only creates symlinks and has no npm dependencies. Commands:
 - `claudex [--name N] [--model M] [--cwd DIR] [--codex-model M] [--codex-effort E] [--full]`: start the Haiku relay gateway in this terminal (wrap it in tmux or screen yourself)
-- `codex-gateway daemon | ask [--wait] [--model M] [--effort E] <conv> <prompt> | release <conv> | status | stop`: the bridge CLI
+- `codex-gateway daemon | ask [--wait] [--model M] [--effort E] [--cwd DIR] <conv> <prompt> | release <conv> | status | stop`: the bridge CLI
 - `claudex unsetup && npm uninstall -g claudex`: remove
 
 Tested on: macOS (arm64), Claude Code 2.1.336, codex-cli 0.174.0. The Codex app-server protocol is marked experimental and may change.
@@ -169,10 +169,17 @@ Measured with Haiku 5.5 as the gateway (A and B sent at the same moment, then on
 ## Choosing the Codex model
 
 - Per request: `codex-gateway ask --model gpt-6-luna --effort low <conv> "..."`. The setting sticks to that conversation's thread.
-- Via a gateway session: send `CODEX(gpt-6-luna): ...` or `CODEX(gpt-6-luna,low): ...` instead of `CODEX: ...`.
+- Via a gateway session: send `CODEX(model=gpt-6-luna,effort=low): ...` instead of `CODEX: ...`.
 - Default for new threads: `claudex --codex-model M --codex-effort E` (or `GW_CODEX_MODEL` / `GW_CODEX_EFFORT` for `codex-gateway daemon`).
   This only applies when the daemon starts, so run `codex-gateway stop` first to change it.
 - Available models for your account: `node experiments/models.mjs`. Verified: the thread's rollout file records the chosen model.
+
+## Working directory per request (Codex as a subagent for any project)
+
+`codex-gateway ask --cwd /path/to/project <conv> "..."` (via a gateway: `CODEX(cwd=/path/to/project): ...`) sets the thread's
+working directory and sandbox write root (`workspaceWrite`, `writableRoots=[cwd]`). It also works for an existing thread.
+Verified: a thread in `p1` created files there; when it tried to write to a sibling `p2`, it was **blocked** ("operation not permitted").
+Note that Codex's workspace-write sandbox always allows `/tmp` as well.
 
 ## Reusable pieces
 

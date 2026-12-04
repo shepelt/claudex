@@ -31,11 +31,13 @@ Requires `codex login status` → "Logged in using ChatGPT".
 
 1. Arm a Monitor filtered to your own conv key (pick a unique key, e.g. your session name):
    `tail -n0 -F ~/.codex-gateway/events.jsonl | grep --line-buffered '"conv":"<KEY>"'` (timeout_ms up to 1800000)
-2. Submit: `node $S/codex-gateway.mjs ask <KEY> "<prompt>"` → returns `{"reqId":…}` immediately.
+2. Submit: `node $S/codex-gateway.mjs ask --cwd "$PWD" <KEY> "<prompt>"` → returns `{"reqId":…}` immediately.
+   `--cwd` makes Codex work in (and only write to) your project. Without it Codex uses the daemon's folder.
+   Run several Codex "subagents" in parallel by using different KEYs; one KEY means one persistent thread, with requests run in order.
 3. **End your turn.** Do not sleep/poll. The Monitor event wakes you; read `text`. Same `<KEY>` = same Codex thread.
 4. `TaskStop` the monitor when finished.
 
-Model/effort per request: `ask --model gpt-6-luna --effort low <KEY> "..."` (sticks to that thread). Via a gateway: `CODEX(<model>[,<effort>]): ...`.
+Model/effort per request: `ask --model gpt-6-luna --effort low <KEY> "..."` (sticks to that thread). Via a gateway: `CODEX(model=gpt-6-luna,effort=low,cwd=/abs/path): ...` (any subset).
 
 Synchronous shortcut for quick questions: `node $S/codex-gateway.mjs ask --wait <KEY> "<prompt>"`.
 
@@ -53,7 +55,7 @@ Run in the session that will act as gateway:
 
 ## Mode 3: Client of a gateway session
 
-`ListAgents` → find the gateway session name → `SendMessage(to=<gateway>, message="CODEX: <prompt>")` → end your turn.
+`ListAgents` → find the gateway session name → `SendMessage(to=<gateway>, message="CODEX(cwd=<your project abs path>): <prompt>")` → end your turn.
 The reply arrives as a cross-session message `CODEX-REPLY [reqId]: …`, which wakes the idle session.
 Follow-ups from the same session continue the same Codex thread.
 
