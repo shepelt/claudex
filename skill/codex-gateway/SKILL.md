@@ -35,11 +35,13 @@ Requires `codex login status` → "Logged in using ChatGPT".
 3. **End your turn.** Do not sleep/poll. The Monitor event wakes you; read `text`. Same `<KEY>` = same Codex thread.
 4. `TaskStop` the monitor when finished.
 
+Model/effort per request: `ask --model gpt-6-luna --effort low <KEY> "..."` (sticks to that thread). Via a gateway: `CODEX(<model>[,<effort>]): ...`.
+
 Synchronous shortcut for quick questions: `node $S/codex-gateway.mjs ask --wait <KEY> "<prompt>"`.
 
 ## Mode 2: Gateway session (serve other Claude Code sessions)
 
-Quickest: `$S/start-gateway.sh --tmux --cwd <dir>` launches a Haiku relay session named `codex-gateway`. Manual setup:
+Quickest: run `claudex --cwd <dir>` in a terminal (or `$S/start-gateway.sh`). It starts a lean Haiku relay session named `codex-gateway`. Manual setup:
 
 Run in the session that will act as gateway:
 1. Step 0, then arm ONE Monitor on all events: `tail -n0 -F ~/.codex-gateway/events.jsonl` (timeout 1800000; re-arm when it expires).

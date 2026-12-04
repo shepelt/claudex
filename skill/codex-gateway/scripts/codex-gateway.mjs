@@ -3,6 +3,8 @@
 //   daemon                 start the bridge (spawns codex app-server, listens on a unix socket)
 //   ask <conv> <prompt>    submit a turn asynchronously; prints {"reqId":...} and exits at once
 //   ask --wait <conv> <p>  same, but block until the turn completes and print the answer
+//   ask --model M --effort E ...   per-request Codex model / reasoning effort (sticks to that thread)
+// Defaults for new threads: GW_CODEX_MODEL, GW_CODEX_EFFORT env vars of the daemon (else Codex's own default)
 //   release <conv>         unload the thread so a human can open it with `codex resume <threadId>`
 //   status                 show conversations / threads / busy state
 //   stop                   stop the daemon
@@ -20,6 +22,7 @@ const SOCK = path.join(HOME, 'gw.sock');
 const EVENTS = path.join(HOME, 'events.jsonl');
 const THREADS = path.join(HOME, 'threads.json');
 const CWD = process.env.GW_CWD || process.cwd();
+const DEF_MODEL = process.env.GW_CODEX_MODEL || undefined, DEF_EFFORT = process.env.GW_CODEX_EFFORT || undefined;
 fs.mkdirSync(HOME, { recursive: true });
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -36,10 +39,11 @@ function client(msg) {
 }
 
 if (cmd === 'ask') {
-  const wait = rest[0] === '--wait'; if (wait) rest.shift();
+  let wait = false, model, effort;
+  while (rest[0]?.startsWith('--')) { const f = rest.shift(); if (f === '--wait') wait = true; else if (f === '--model') model = rest.shift(); else if (f === '--effort') effort = rest.shift(); else { console.error(`unknown flag ${f}`); process.exit(2); } }
   const [conv, ...words] = rest;
   const prompt = words.join(' ') || fs.readFileSync(0, 'utf8');
-  const r = await client({ op: 'ask', conv, prompt, wait });
+  const r = await client({ op: 'ask', conv, prompt, wait, model, effort });
   console.log(JSON.stringify(r.result));
   process.exit(r.result?.error ? 1 : 0);
 } else if (cmd === 'release') {           // hand a conversation's Codex thread to a human (codex resume <threadId>)
@@ -47,7 +51,7 @@ if (cmd === 'ask') {
 } else if (cmd === 'status' || cmd === 'stop') {
   const r = await client({ op: cmd }); console.log(JSON.stringify(r.result, null, 2)); process.exit(0);
 } else if (cmd !== 'daemon') {
-  console.error('usage: codex-gateway.mjs daemon | ask [--wait] <conv> <prompt> | status | stop'); process.exit(2);
+  console.error('usage: codex-gateway daemon | ask [--wait] [--model M] [--effort E] <conv> <prompt> | release <conv> | status | stop'); process.exit(2);
 }
 
 // ---------------- daemon ----------------
@@ -96,7 +100,7 @@ async function threadFor(conv) {
       log('resume failed, new thread', conv, e.message); tid = null; }
   }
   if (!tid) {
-    const r = await rpc('thread/start', { cwd: CWD, approvalPolicy: 'never', sandbox: 'workspace-write' });
+    const r = await rpc('thread/start', { cwd: CWD, approvalPolicy: 'never', sandbox: 'workspace-write', model: DEF_MODEL });
     tid = r.thread.id; threads[conv] = tid; loaded.add(tid);
     fs.writeFileSync(THREADS, JSON.stringify(threads, null, 2));
   }
@@ -105,9 +109,10 @@ async function threadFor(conv) {
 
 async function run(job) {
   try {
+    job.isNew = !threads[job.conv];
     const tid = await threadFor(job.conv);
     job.t0 = Date.now(); byThread.set(tid, job);
-    await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }] });
+    await rpc('turn/start', { threadId: tid, input: [{ type: 'text', text: job.prompt }], model: job.model, effort: job.effort ?? (job.isNew ? DEF_EFFORT : undefined) });
   } catch (e) {
     const ev = { event: 'codex.turn.completed', reqId: job.reqId, conv: job.conv, status: 'failed', error: e.message, ts: new Date().toISOString() };
     fs.appendFileSync(EVENTS, JSON.stringify(ev) + '\n'); job.waiters.forEach(w => w(ev));
@@ -122,7 +127,7 @@ try { fs.unlinkSync(SOCK); } catch {}
 net.createServer(sock => {
   readline.createInterface({ input: sock }).on('line', line => {
     const m = JSON.parse(line); const reply = result => sock.end(JSON.stringify({ final: true, result }) + '\n');
-    if (m.op === 'status') return reply({ cwd: CWD, threads, busy: [...byThread.values()].map(j => ({ conv: j.conv, reqId: j.reqId, sec: (Date.now() - j.t0) / 1000 })), queued: Object.fromEntries([...queues].map(([k, v]) => [k, Math.max(0, v.length - 1)])) });
+    if (m.op === 'status') return reply({ cwd: CWD, defaults: { model: DEF_MODEL ?? '(codex default)', effort: DEF_EFFORT ?? '(codex default)' }, threads, busy: [...byThread.values()].map(j => ({ conv: j.conv, reqId: j.reqId, sec: (Date.now() - j.t0) / 1000 })), queued: Object.fromEntries([...queues].map(([k, v]) => [k, Math.max(0, v.length - 1)])) });
     if (m.op === 'release') {
       const tid = threads[m.conv]; if (!tid) return reply({ error: 'unknown conv' });
       if (byThread.has(tid)) return reply({ error: 'turn in progress' });
@@ -131,7 +136,7 @@ net.createServer(sock => {
     if (m.op === 'stop') { reply({ stopping: true }); setTimeout(() => { app.kill(); process.exit(0); }, 100); return; }
     if (m.op === 'ask') {
       if (!m.conv || !m.prompt) return reply({ error: 'conv and prompt required' });
-      const job = { conv: m.conv, prompt: m.prompt, reqId: `r${Date.now().toString(36)}${(++seq).toString(36)}`, waiters: [] };
+      const job = { conv: m.conv, prompt: m.prompt, model: m.model, effort: m.effort, reqId: `r${Date.now().toString(36)}${(++seq).toString(36)}`, waiters: [] };
       if (m.wait) job.waiters.push(ev => reply(ev));
       const q = queues.get(m.conv) || []; queues.set(m.conv, q); q.push(job);
       if (q.length === 1) run(job);

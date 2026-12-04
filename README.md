@@ -15,8 +15,8 @@ npm install -g github:<owner>/<repo>     # or, from a clone: npm link
 claudex setup                        # checks prerequisites, links the skill into ~/.claude/skills
 ```
 It only creates symlinks and has no npm dependencies. Commands:
-- `claudex [--tmux] [--name N] [--model M] [--cwd DIR]`: start the Haiku relay gateway session
-- `codex-gateway daemon | ask [--wait] <conv> <prompt> | release <conv> | status | stop`: the bridge CLI
+- `claudex [--name N] [--model M] [--cwd DIR] [--codex-model M] [--codex-effort E] [--full]`: start the Haiku relay gateway in this terminal (wrap it in tmux or screen yourself)
+- `codex-gateway daemon | ask [--wait] [--model M] [--effort E] <conv> <prompt> | release <conv> | status | stop`: the bridge CLI
 - `claudex unsetup && npm uninstall -g claudex`: remove
 
 Tested on: macOS (arm64), Claude Code 2.1.336, codex-cli 0.174.0. The Codex app-server protocol is marked experimental and may change.
@@ -151,9 +151,12 @@ Not verified:
 
 ## One-command gateway launcher (Haiku)
 
-`claudex [--tmux] [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]`
+`claudex [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]`
 starts the bridge daemon if needed, then a Claude Code session with the relay rules in `--append-system-prompt`
-(they survive `/clear`) and a first message that arms the Monitor. Without `--tmux` it runs in the current terminal.
+(they survive `/clear`) and a first message that arms the Monitor. It runs in the current terminal. It clears inherited
+`CLAUDE_CODE_*` session variables, so it registers as its own session even when started from inside another Claude session.
+The default is a lean relay (`--effort low`, only Bash/Monitor/SendMessage/ToolSearch/TaskStop, Bash limited to the bridge,
+no MCP servers, no skills list): 7.6k–16k context per call versus ~60k, and 4.5× fewer cached tokens re-read. `--full` turns this off.
 
 Measured with Haiku 5.5 as the gateway (A and B sent at the same moment, then one follow-up):
 - Concurrent: both got `97` back; round trips 14.9 s / 15.1 s. The gateway handled both messages and both events in one burst.
@@ -162,6 +165,14 @@ Measured with Haiku 5.5 as the gateway (A and B sent at the same moment, then on
 - Gateway cost: 8 Haiku calls in total for startup plus 2 relayed requests: 1.5k output, 36k cache-write, 432k cache-read.
   Its context was ~60k from the start, almost all of it the tool, MCP and skill definitions this machine loads into every session.
   `--tools`/`--allowedTools` and fewer MCP servers would shrink it.
+
+## Choosing the Codex model
+
+- Per request: `codex-gateway ask --model gpt-6-luna --effort low <conv> "..."`. The setting sticks to that conversation's thread.
+- Via a gateway session: send `CODEX(gpt-6-luna): ...` or `CODEX(gpt-6-luna,low): ...` instead of `CODEX: ...`.
+- Default for new threads: `claudex --codex-model M --codex-effort E` (or `GW_CODEX_MODEL` / `GW_CODEX_EFFORT` for `codex-gateway daemon`).
+  This only applies when the daemon starts, so run `codex-gateway stop` first to change it.
+- Available models for your account: `node experiments/models.mjs`. Verified: the thread's rollout file records the chosen model.
 
 ## Reusable pieces
 

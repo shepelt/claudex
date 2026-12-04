@@ -1,7 +1,8 @@
 #!/bin/bash
 # Launch a lightweight Claude Code session that relays CODEX: requests from other sessions to the Codex bridge.
-# usage: claudex [--tmux] [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]
-#   --tmux   run detached in a tmux session of the same name (attach: tmux attach -t <name>)
+# usage: claudex [--name codex-gateway] [--model claude-haiku-5-5] [--cwd DIR]
+#   --codex-model M / --codex-effort E   default Codex model/effort for new threads (applies when this starts the bridge daemon)
+#   Run it inside tmux/screen yourself if you want it detached.
 #   --cwd    working directory for Codex threads (only used if the bridge daemon is not already running)
 #   --effort L   model effort (default low)   --full  keep all tools/MCP/skills (default: lean relay)
 #   claudex setup | unsetup   link/unlink the codex-gateway skill into ~/.claude/skills
@@ -25,18 +26,19 @@ if [ "${1:-}" = setup ]; then
 elif [ "${1:-}" = unsetup ]; then [ -L "$SKILL_DST" ] && rm "$SKILL_DST" && echo "removed $SKILL_DST"; exit 0
 elif [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then sed -n '2,7p' "$SELF"; exit 0; fi
 
-NAME=codex-gateway; MODEL=claude-haiku-5-5; TMUX_MODE=0; CWD="$PWD"; MODE=auto; EFFORT=low; LEAN=1
+NAME=codex-gateway; MODEL=claude-haiku-5-5; CODEX_MODEL=; CODEX_EFFORT=; CWD="$PWD"; MODE=auto; EFFORT=low; LEAN=1
 while [ $# -gt 0 ]; do case "$1" in
-  --tmux) TMUX_MODE=1;; --name) NAME=$2; shift;; --model) MODEL=$2; shift;; --cwd) CWD=$2; shift;;
+  --codex-model) CODEX_MODEL=$2; shift;; --codex-effort) CODEX_EFFORT=$2; shift;; --name) NAME=$2; shift;; --model) MODEL=$2; shift;; --cwd) CWD=$2; shift;;
   --permission-mode) MODE=$2; shift;; --effort) EFFORT=$2; shift;; --full) LEAN=0;; *) echo "unknown arg $1" >&2; exit 2;; esac; shift; done
 
 mkdir -p ~/.codex-gateway
 # 1. bridge daemon (idempotent)
 if ! node "$GW" status >/dev/null 2>&1; then
-  (cd "$CWD" && GW_CWD="$CWD" nohup node "$GW" daemon >> ~/.codex-gateway/daemon.log 2>&1 &)
+  (cd "$CWD" && GW_CWD="$CWD" GW_CODEX_MODEL="$CODEX_MODEL" GW_CODEX_EFFORT="$CODEX_EFFORT" nohup node "$GW" daemon >> ~/.codex-gateway/daemon.log 2>&1 &)
   for _ in $(seq 1 50); do node "$GW" status >/dev/null 2>&1 && break; sleep 0.2; done
 fi
 node "$GW" status >/dev/null || { echo "bridge daemon failed to start; see ~/.codex-gateway/daemon.log" >&2; exit 1; }
+[ -n "$CODEX_MODEL$CODEX_EFFORT" ] && ! node "$GW" status | grep -q "\"model\": \"${CODEX_MODEL:-(codex default)}\"" && echo "note: bridge daemon was already running with other defaults; use 'codex-gateway stop' first to change them" >&2
 
 # 2. relay rules live in the system prompt (survive /clear); the first message just starts the loop
 RULES="You are a Codex relay gateway. Bridge CLI: node $GW
@@ -44,6 +46,7 @@ Protocol:
 - On startup and whenever your Monitor expires: arm ONE Monitor (load via ToolSearch if needed) with command
   'tail -n0 -F ~/.codex-gateway/events.jsonl', timeout_ms 1800000, description 'codex events'.
 - A cross-session message whose body starts with 'CODEX:' -> run Bash: node $GW ask '<from-name>' '<body after CODEX:, shell-quoted>'
+  If it starts with 'CODEX(<model>):' or 'CODEX(<model>,<effort>):', add --model <model> [--effort <effort>] before the conv argument.
   The output is {\"reqId\":...}. Remember reqId -> from-name. Then END YOUR TURN with a one-line note. Do not wait or poll.
 - A Monitor event: if its reqId is one you submitted, SendMessage to its 'conv' with exactly: CODEX-REPLY [<reqId>]: <text>
   (if status is failed, send CODEX-ERROR [<reqId>]: <error>). Ignore events for reqIds you did not submit.
@@ -53,11 +56,9 @@ Protocol:
 # lean mode (default): only the tools a relay needs, no MCP servers, no skills list -> much smaller context per call
 LEAN_FLAGS=()
 [ $LEAN = 1 ] && LEAN_FLAGS=(--tools "Bash,Monitor,SendMessage,ToolSearch,TaskStop" --allowedTools "Bash(node $GW *)" --strict-mcp-config --disable-slash-commands)
-CMD=(command claude --model "$MODEL" --effort "$EFFORT" -n "$NAME" --permission-mode "$MODE" ${LEAN_FLAGS[@]+"${LEAN_FLAGS[@]}"} --append-system-prompt "$RULES" "Start the gateway: arm the Monitor, then wait.")
-if [ $TMUX_MODE = 1 ]; then
-  tmux has-session -t "$NAME" 2>/dev/null && { echo "tmux session $NAME already exists" >&2; exit 1; }
-  tmux new-session -d -s "$NAME" -x 200 -y 50 -c "$CWD" "$(printf '%q ' "${CMD[@]:1}")"
-  echo "gateway '$NAME' ($MODEL) started in tmux. attach: tmux attach -t $NAME"
-else
-  cd "$CWD"; "${CMD[@]}"
-fi
+# run as a fresh top-level session even when launched from inside another Claude Code session
+# (inherited CLAUDE_CODE_CHILD_SESSION etc. make it a non-registered child session that peers cannot message)
+UNSET=(); for v in CLAUDECODE CLAUDE_PID CLAUDE_EFFORT CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION \
+  CLAUDE_CODE_CHILD_NOTES_DIR CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_CODE_BRIDGE_SESSION_ID; do UNSET+=(-u "$v"); done
+CMD=(env "${UNSET[@]}" claude --model "$MODEL" --effort "$EFFORT" -n "$NAME" --permission-mode "$MODE" ${LEAN_FLAGS[@]+"${LEAN_FLAGS[@]}"} --append-system-prompt "$RULES" "Start the gateway: arm the Monitor, then wait.")
+cd "$CWD"; exec "${CMD[@]}"
