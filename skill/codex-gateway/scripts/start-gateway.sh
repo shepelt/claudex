@@ -116,5 +116,11 @@ LEAN_FLAGS=()
 # (inherited CLAUDE_CODE_CHILD_SESSION etc. make it a non-registered child session that peers cannot message)
 UNSET=(); for v in CLAUDECODE CLAUDE_PID CLAUDE_EFFORT CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION \
   CLAUDE_CODE_CHILD_NOTES_DIR CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_CODE_BRIDGE_SESSION_ID; do UNSET+=(-u "$v"); done
-CMD=(env "${UNSET[@]}" claude --model "$MODEL" --effort "$EFFORT" -n "$NAME" --permission-mode "$MODE" ${LEAN_FLAGS[@]+"${LEAN_FLAGS[@]}"} $( [ "$SYSMODE" = append ] && echo --append-system-prompt || echo --system-prompt ) "$RULES" "Start the gateway: start the event watch, then reply with one line: Codex proxy ready (folder: $CWD). Then wait.")
+# Pick the Claude Code binary: $CLAUDEX_CLAUDE, else the native install (~/.local/bin, often missing from login-shell PATH,
+# e.g. under screen/tmux), else whatever is on PATH. A stale copy elsewhere on PATH can be too old for --permission-mode auto.
+CLAUDE_BIN="${CLAUDEX_CLAUDE:-}"
+[ -z "$CLAUDE_BIN" ] && [ -x "$HOME/.local/bin/claude" ] && CLAUDE_BIN="$HOME/.local/bin/claude"
+[ -z "$CLAUDE_BIN" ] && CLAUDE_BIN="$(command -v claude || true)"
+[ -n "$CLAUDE_BIN" ] || { echo "claudex: Claude Code (claude) not found; set CLAUDEX_CLAUDE" >&2; exit 1; }
+CMD=(env "${UNSET[@]}" "$CLAUDE_BIN" --model "$MODEL" --effort "$EFFORT" -n "$NAME" --permission-mode "$MODE" ${LEAN_FLAGS[@]+"${LEAN_FLAGS[@]}"} $( [ "$SYSMODE" = append ] && echo --append-system-prompt || echo --system-prompt ) "$RULES" "Start the gateway: start the event watch, then reply with one line: Codex proxy ready (folder: $CWD). Then wait.")
 cd "$CWD"; exec "${CMD[@]}"
