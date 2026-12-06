@@ -11,6 +11,8 @@
 // Defaults for new threads: GW_CODEX_MODEL, GW_CODEX_EFFORT env vars of the daemon (else Codex's own default)
 //   watch [--via NAME]    follow finished turns as one short line each (for Claude Code's Monitor)
 //   watch --via NAME --once   wait for the next event(s), print, exit (cursor file: nothing missed between runs)
+//   watch --via NAME --notify wait until there are new events, print 'codex news', exit (consumes nothing)
+//   next --via NAME        print and consume the new events (after --notify)
 //   ask --via NAME ...     tag a request with the gateway that sent it
 //   media <reqId>          image/video/pdf files that exist and are mentioned in the answer (absolute paths)
 //   result <reqId>         print the full answer of a finished request
@@ -37,6 +39,26 @@ import os from 'node:os';
 const HOME = process.env.GW_HOME || path.join(os.homedir(), '.codex-gateway');
 const SOCK = path.join(HOME, 'gw.sock');
 const EVENTS = path.join(HOME, 'events.jsonl');
+// Whole new lines of events.jsonl after byte offset `off`, keeping those of gateway `via` (all if none). Returns the events and the new offset.
+function readNew(off, via) {
+  const size = fs.existsSync(EVENTS) ? fs.statSync(EVENTS).size : 0;
+  if (size < off) off = 0;                                       // file was truncated
+  if (size === off) return { lines: [], off };
+  const buf = Buffer.alloc(size - off); const fd = fs.openSync(EVENTS, 'r'); fs.readSync(fd, buf, 0, buf.length, off); fs.closeSync(fd);
+  const text = buf.toString('utf8'), whole = text.slice(0, text.lastIndexOf('\n') + 1);
+  const lines = whole.split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(e => e && (!via || e.via === via));
+  return { lines, off: off + Buffer.byteLength(whole) };
+}
+// Is a `watch --once/--notify --via NAME` alive? (it keeps its pid in watch-NAME.pid)
+function watcherAlive(via) {
+  const lock = path.join(HOME, `watch-${via.replace(/[^\w.-]/g, '_')}.pid`);
+  const pid = fs.existsSync(lock) ? Number(fs.readFileSync(lock, 'utf8')) : 0;
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+const fmtEvent = e => e.event === 'codex.autoreview' ? `codex auto-review ${e.status}${e.risk ? ` (risk ${e.risk})` : ''} conv=${e.conv}: ${e.what}`
+  : e.event === 'codex.approval.requested' ? `codex approval ${e.approvalId} conv=${e.conv}: ${e.what}${e.reason ? ` (reason: ${e.reason})` : ''}`
+  : `codex done ${e.reqId} conv=${e.conv} status=${e.status}`;
 const THREADS = path.join(HOME, 'threads.json');
 const CWD = process.env.GW_CWD || process.cwd();
 const DEF_MODEL = process.env.GW_CODEX_MODEL || undefined, DEF_EFFORT = process.env.GW_CODEX_EFFORT || undefined;
@@ -93,14 +115,26 @@ if (cmd === 'ask') {
   if (approval && !POLICIES.includes(approval)) { console.error(`codex-gateway: --approval must be one of ${POLICIES.join(', ')}`); process.exit(2); }
   const r = await client({ op: 'ask', conv, prompt, wait, model, effort, cwd, via, images, addDirs, approval }, { autostart: true });
   console.log(JSON.stringify(r.result));
+  if (via && !wait && !watcherAlive(via)) console.log(`WATCH NOT RUNNING: no event watch for '${via}' is running, so you would never hear back. Start it now (run_in_background).`);
   process.exit(r.result?.error ? 1 : 0);
+} else if (cmd === 'next') {              // print and consume this gateway's events since the last `next`/`watch --once` (pairs with watch --notify)
+  const via = rest.includes('--via') ? rest[rest.indexOf('--via') + 1] : undefined;
+  const cur = path.join(HOME, `cursor-${(via ?? 'all').replace(/[^\w.-]/g, '_')}`);
+  const r = readNew(fs.existsSync(cur) ? Number(fs.readFileSync(cur, 'utf8')) : (fs.existsSync(EVENTS) ? fs.statSync(EVENTS).size : 0), via);
+  fs.writeFileSync(cur, String(r.off));
+  console.log(r.lines.length ? r.lines.map(fmtEvent).join('\n') : 'no new events');
+  if (via && watcherAlive(via)) console.log('(the watch is still running: do not start another one)');
+  process.exit(0);
 } else if (cmd === 'watch') {             // follow events, one compact line per finished turn; --via NAME = only that gateway's requests
   const via = rest.includes('--via') ? rest[rest.indexOf('--via') + 1] : undefined, once = rest.includes('--once');
   fs.closeSync(fs.openSync(EVENTS, 'a'));
   const fmt = e => e.event === 'codex.autoreview' ? `codex auto-review ${e.status}${e.risk ? ` (risk ${e.risk})` : ''} conv=${e.conv}: ${e.what}`
     : e.event === 'codex.approval.requested' ? `codex approval ${e.approvalId} conv=${e.conv}: ${e.what}${e.reason ? ` (reason: ${e.reason})` : ''}`
     : `codex done ${e.reqId} conv=${e.conv} status=${e.status}`;
-  if (once) {   // wait for the next event(s) of this gateway, print them, exit. A cursor file means none are missed between runs.
+  const notify = rest.includes('--notify');
+  if (once || notify) {   // wait for the next event(s) of this gateway, print them, exit. A cursor file means none are missed between runs.
+    // --notify: don't print or consume the events; just exit with "codex news" once there are any. The caller then runs
+    // `next --via NAME` in the foreground, so an event is consumed only when it is actually read.
     const cur = path.join(HOME, `cursor-${(via ?? 'all').replace(/[^\w.-]/g, '_')}`);
     // One watcher per gateway: starting it again while one is alive is harmless, so the relay may (re)start it on every turn.
     const lock = cur.replace('cursor-', 'watch-') + '.pid';
@@ -111,6 +145,15 @@ if (cmd === 'ask') {
     process.on('exit', () => { try { if (Number(fs.readFileSync(lock, 'utf8')) === process.pid) fs.unlinkSync(lock); } catch {} });
     for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => process.exit(0));
     let off = fs.existsSync(cur) ? Number(fs.readFileSync(cur, 'utf8')) : fs.statSync(EVENTS).size;
+    if (notify) {
+      if (!fs.existsSync(cur)) fs.writeFileSync(cur, String(off));
+      await new Promise(r => setTimeout(r, 2000));                // let a `next` started alongside us consume first
+      for (;;) {
+        const { lines } = readNew(Number(fs.readFileSync(cur, 'utf8')), via);
+        if (lines.length) { console.log('codex news'); process.exit(0); }
+        await new Promise(r => setTimeout(r, 500));
+      }
+    }
     for (;;) {
       const size = fs.statSync(EVENTS).size;
       if (size < off) off = 0;                                   // file was truncated

@@ -84,13 +84,13 @@ else HUMAN_RULES="- The human at this terminal may talk to you directly; answer 
 RULES="You are a thin relay in front of OpenAI Codex. Bridge CLI: node $GW
 Protocol:
 - EVENT WATCH (never use the Monitor tool): keep exactly one background command running:
-  Bash with run_in_background=true: node $GW watch --via $NAME --once
-  It exits when Codex has news; its output lines are the events. Handle every line, then start the same command again
-  (run_in_background=true) before ending your turn. Start it at startup, and ALSO start it again in EVERY turn
-  (alongside your other tool calls): a second copy just prints 'watch already running' and exits, so this is always safe.
-  When its output is only 'watch already running', do nothing and say nothing. Event lines are
+  Bash with run_in_background=true: node $GW watch --via $NAME --notify
+  It exits when Codex has news. Do NOT read its output file. Whenever it completes, do these two steps in order:
+  1. Bash (foreground): node $GW next --via $NAME   -> prints the event lines (or 'no new events'); handle every line as below.
+  2. Start the watch again (run_in_background=true) before ending your turn, unless step 1 said it is still running.
+  Start it once at startup. If any command prints 'WATCH NOT RUNNING', start the watch right away. Event lines are
   'codex done <reqId> conv=<conv> status=<status>', 'codex approval <id> conv=<conv>: <what> (reason: ...)' or
-  'codex auto-review <status> (risk ..) conv=<conv>: <what>'. Never mention re-starting the watch to the human.
+  'codex auto-review <status> (risk ..) conv=<conv>: <what>'. Never mention the watch to the human.
 - An 'codex approval' event: Codex is paused and asks permission. Reply to the human with exactly one line:
   Codex asks [<id>] (<conv>): <what> <reason if any> - //yes, //yes-session or //no
   and stop. Never approve or deny on your own.

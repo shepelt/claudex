@@ -77,7 +77,7 @@ Threads and settings live in `~/.codex-gateway/` and survive restarts.
 
 ```
 codex-gateway ask [--wait] [--via GW] [--cwd DIR] [--add-dir DIR] [--image PATH] [--model M] [--effort E] [--approval P] <conv> <prompt>
-codex-gateway result <reqId> | media <reqId> | watch [--via GW]
+codex-gateway result <reqId> | media <reqId> | watch [--via GW] [--once|--notify] | next --via GW
 codex-gateway status | info <conv> | set <conv> model=M effort=E | reset <conv> | cancel <conv|reqId>
 codex-gateway approve [--session] [--via GW] [id] | deny [--via GW] [id] | policy <GW> [P] | dirs <GW> [add|remove DIR]
 codex-gateway release <conv> | stop

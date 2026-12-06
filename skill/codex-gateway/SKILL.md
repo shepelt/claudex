@@ -30,6 +30,8 @@ Requires `codex login status` → "Logged in using ChatGPT".
    `node $S/codex-gateway.mjs watch --via <NAME>` (timeout_ms up to 1800000). Each line: `codex done <reqId> conv=… status=…`
    For long waits, prefer a background Bash with `watch --via <NAME> --once`: it exits on the next event (a cursor file
    means nothing is missed between runs), so there is no 30-minute Monitor expiry to re-arm.
+   Most robust: background `watch --via <NAME> --notify` (prints only `codex news`), then foreground `next --via <NAME>`
+   to read and consume the events. An event is consumed only when `next` prints it, so an unread one wakes you again.
 2. Submit: `node $S/codex-gateway.mjs ask --via <NAME> --cwd "$PWD" <KEY> "<prompt>"` → returns `{"reqId":…}` immediately.
    `--cwd` makes Codex work in (and only write to) your project. Without it Codex uses the daemon's folder.
    Run several Codex "subagents" in parallel by using different KEYs; one KEY means one persistent thread, with requests run in order.
