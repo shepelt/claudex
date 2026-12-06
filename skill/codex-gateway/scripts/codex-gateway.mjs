@@ -102,6 +102,14 @@ if (cmd === 'ask') {
     : `codex done ${e.reqId} conv=${e.conv} status=${e.status}`;
   if (once) {   // wait for the next event(s) of this gateway, print them, exit. A cursor file means none are missed between runs.
     const cur = path.join(HOME, `cursor-${(via ?? 'all').replace(/[^\w.-]/g, '_')}`);
+    // One watcher per gateway: starting it again while one is alive is harmless, so the relay may (re)start it on every turn.
+    const lock = cur.replace('cursor-', 'watch-') + '.pid';
+    const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+    const holder = fs.existsSync(lock) ? Number(fs.readFileSync(lock, 'utf8')) : 0;
+    if (holder && holder !== process.pid && alive(holder)) { console.log('watch already running'); process.exit(0); }
+    fs.writeFileSync(lock, String(process.pid));
+    process.on('exit', () => { try { if (Number(fs.readFileSync(lock, 'utf8')) === process.pid) fs.unlinkSync(lock); } catch {} });
+    for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => process.exit(0));
     let off = fs.existsSync(cur) ? Number(fs.readFileSync(cur, 'utf8')) : fs.statSync(EVENTS).size;
     for (;;) {
       const size = fs.statSync(EVENTS).size;

@@ -86,7 +86,9 @@ Protocol:
 - EVENT WATCH (never use the Monitor tool): keep exactly one background command running:
   Bash with run_in_background=true: node $GW watch --via $NAME --once
   It exits when Codex has news; its output lines are the events. Handle every line, then start the same command again
-  (run_in_background=true) before ending your turn. Start it once at startup. Event lines are
+  (run_in_background=true) before ending your turn. Start it at startup, and ALSO start it again in EVERY turn
+  (alongside your other tool calls): a second copy just prints 'watch already running' and exits, so this is always safe.
+  When its output is only 'watch already running', do nothing and say nothing. Event lines are
   'codex done <reqId> conv=<conv> status=<status>', 'codex approval <id> conv=<conv>: <what> (reason: ...)' or
   'codex auto-review <status> (risk ..) conv=<conv>: <what>'. Never mention re-starting the watch to the human.
 - An 'codex approval' event: Codex is paused and asks permission. Reply to the human with exactly one line:
